@@ -1,6 +1,9 @@
-# MonoGame.Motils.Gltf.Runtime
+# Motils.MonoGame.Gltf.Runtime
 
-MonoGame model runtime for `MonoGame.Motils.Gltf.Core`. It loads GLB files into GPU
+The NuGet package ID is `Motils.MonoGame.Gltf.Runtime`. The assembly and namespace keep
+the name `MonoGame.Motils.Gltf.Runtime`.
+
+MonoGame model runtime for `Motils.MonoGame.Gltf.Core`. It loads GLB files into GPU
 resources, sets up PBR materials, plays animations and draws models with image-based
 lighting, tone mapping, an optional bloom pass, a directional shadow pass and a default
 ground quad. Effects for Vulkan, DirectX 12 and OpenGL are embedded in the assembly, so
@@ -11,10 +14,10 @@ Foundation.
 
 ## Package references
 
-`MonoGame.Motils.Gltf.Runtime` depends only on `MonoGame.Motils.Gltf.Core`. It does not
+`Motils.MonoGame.Gltf.Runtime` depends only on `Motils.MonoGame.Gltf.Core`. It does not
 bring a MonoGame framework package, because each backend uses its own
 `MonoGame.Framework.dll`. Add the MonoGame packages of your backend next to
-`MonoGame.Motils.Gltf.Runtime`:
+`Motils.MonoGame.Gltf.Runtime`:
 
 | Backend | Package references | Project settings |
 | --- | --- | --- |
@@ -33,7 +36,7 @@ This is just out of the box a viewer drag and drop can be enabled for viewing .g
 
 ### 1. Project file
 
-Create a .NET 9 project and add `MonoGame.Motils.Gltf.Runtime` 1.0.0 and the MonoGame
+Create a .NET 9 project and add `Motils.MonoGame.Gltf.Runtime` 1.0.0 and the MonoGame
 packages for your backend from the table above. Example for Vulkan:
 
 ```xml
@@ -48,7 +51,7 @@ packages for your backend from the table above. Example for Vulkan:
     <PackageReference Include="MonoGame.Runtime.Windows.Vulkan" Version="3.8.5.1" />
     <PackageReference Include="MonoGame.Runtime.Mac.Vulkan" Version="3.8.5.1" />
     <PackageReference Include="MonoGame.Runtime.Linux.Vulkan" Version="3.8.5.1" />
-    <PackageReference Include="MonoGame.Motils.Gltf.Runtime" Version="1.0.0" />
+    <PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.0.0" />
   </ItemGroup>
 </Project>
 ```
@@ -291,7 +294,7 @@ Default behavior:
 - `contentFiles/any/any/SampleModels/ShowcaseDemo03.glb` — the example model shipped with
   the package (the only model in it). NuGet links it into the consumer project as
   `SampleModels/ShowcaseDemo03.glb` and copies it next to the built app.
-- `buildTransitive/MonoGame.Motils.Gltf.Runtime.targets` — copies each `.fx` file into
+- `buildTransitive/Motils.MonoGame.Gltf.Runtime.targets` — copies each `.fx` file into
   the consuming project's `Content/MonoGame.Motils.Gltf/` when it is missing.
 - `README.md`, `SHADERS.md` — this guide and the shader reference (techniques,
   parameters, backend limits and rebuild steps).

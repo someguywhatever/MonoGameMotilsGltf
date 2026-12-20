@@ -17,10 +17,10 @@ backends:
 loads the embedded `GltfEffect.mgfx` and `DisplayEffect.mgfx` for that backend. The
 default environment image is embedded too.
 
-The package depends on `MonoGame.Motils.Gltf.Core` only. It does not flow a MonoGame framework
+The package depends on `Motils.MonoGame.Gltf.Core` only. It does not flow a MonoGame framework
 package to the consumer, because each backend uses its own `MonoGame.Framework.dll`
 (flowing `MonoGame.Framework.Native` would replace the OpenGL DLL). Add the MonoGame
-packages of your backend next to `MonoGame.Motils.Gltf.Runtime` 1.0.0:
+packages of your backend next to `Motils.MonoGame.Gltf.Runtime` 1.0.0:
 
 | Backend | Consumer package references and settings |
 | --- | --- |
@@ -102,7 +102,7 @@ Vulkan and DX12 do not have:
 
 ## Manual route: build the effect sources
 
-`MonoGame.Motils.Gltf.Runtime` also ships two MonoGame effect sources:
+`Motils.MonoGame.Gltf.Runtime` also ships two MonoGame effect sources:
 
 - `Content/GltfEffect.fx` — the model shader. It contains the PBR, skinned, instanced,
   unlit and development techniques the renderer expects.

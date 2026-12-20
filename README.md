@@ -9,8 +9,8 @@ This project is not affiliated with the MonoGame Foundation.
 
 | Package | What it does |
 | --- | --- |
-| `MonoGame.Motils.Gltf.Core` | Reads GLB files into scene data: meshes, materials, textures, animations, lights, skins, morph targets and GPU instancing. It needs no MonoGame framework. |
-| `MonoGame.Motils.Gltf.Runtime` | Loads GLB files into GPU resources, sets up PBR materials, plays animations and draws models with image-based lighting, tone mapping, optional bloom and shadows. Shaders for Vulkan, DirectX 12 and OpenGL are embedded in the DLL, so a first app needs no content pipeline. |
+| `Motils.MonoGame.Gltf.Core` | Reads GLB files into scene data: meshes, materials, textures, animations, lights, skins, morph targets and GPU instancing. It needs no MonoGame framework. |
+| `Motils.MonoGame.Gltf.Runtime` | Loads GLB files into GPU resources, sets up PBR materials, plays animations and draws models with image-based lighting, tone mapping, optional bloom and shadows. Shaders for Vulkan, DirectX 12 and OpenGL are embedded in the DLL, so a first app needs no content pipeline. |
 
 The Runtime package includes one example model, `ShowcaseDemo03.glb`. NuGet links it into
 your app as `SampleModels/ShowcaseDemo03.glb` and copies it next to the built app. It is
@@ -58,7 +58,7 @@ to add a model.
 
 ## Minimal example
 
-Add `MonoGame.Motils.Gltf.Runtime` and the MonoGame packages for your backend (see the
+Add `Motils.MonoGame.Gltf.Runtime` and the MonoGame packages for your backend (see the
 [Runtime README](MonoGame.Motils.Gltf.Runtime/README.md)), then add this `Game1.cs`. The
 package copies `ShowcaseDemo03.glb` next to your app, so you need no content pipeline and
 no model item.

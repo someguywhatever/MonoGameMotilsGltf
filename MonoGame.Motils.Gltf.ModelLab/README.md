@@ -18,7 +18,7 @@ a NuGet package.
 
 All files in `Models/` come from the generators in this project. Do not put third-party
 models here, and do not put models here that you cannot ship with the packages. Only
-`ShowcaseDemo03.glb` is packed into the `MonoGame.Motils.Gltf.Runtime` NuGet package.
+`ShowcaseDemo03.glb` is packed into the `Motils.MonoGame.Gltf.Runtime` NuGet package.
 
 ## Use
 

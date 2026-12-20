@@ -39,5 +39,5 @@
   <ItemGroup>
     <ProjectReference Include="..\MonoGame.Motils.Gltf.Runtime\MonoGame.Motils.Gltf.Runtime.csproj" />
   </ItemGroup>
-  <Import Project="..\MonoGame.Motils.Gltf.Runtime\buildTransitive\MonoGame.Motils.Gltf.Runtime.targets" />
+  <Import Project="..\MonoGame.Motils.Gltf.Runtime\buildTransitive\Motils.MonoGame.Gltf.Runtime.targets" />
 </Project>

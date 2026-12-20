@@ -5,10 +5,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
 
-	  <PackageId>MonoGame.Motils.Gltf.Runtime</PackageId>
+	  <PackageId>Motils.MonoGame.Gltf.Runtime</PackageId>
 	  <Version>1.0.0</Version>
 	  <Authors>Will Motil</Authors>
-	  <Description>MonoGame model runtime for MonoGame.Motils.Gltf.Core: GLB loading into GPU resources, material setup, animation playback and model rendering.</Description>
+	  <Description>MonoGame model runtime for Motils.MonoGame.Gltf.Core: GLB loading into GPU resources, material setup, animation playback and model rendering.</Description>
 	  <PackageTags>gltf;glb;3d;model;animation;monogame</PackageTags>
 	  <PackageLicenseExpression>MIT</PackageLicenseExpression>
 	  <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -42,7 +42,7 @@
 	<ItemGroup>
 		<None Include="Content\GltfEffect.fx" Pack="true" PackagePath="contentFiles\any\any\Content\MonoGame.Motils.Gltf\GltfEffect.fx" />
     <None Include="Content\DisplayEffect.fx" Pack="true" PackagePath="contentFiles\any\any\Content\MonoGame.Motils.Gltf\DisplayEffect.fx" />
-    <None Include="buildTransitive\MonoGame.Motils.Gltf.Runtime.targets" Pack="true" PackagePath="buildTransitive\MonoGame.Motils.Gltf.Runtime.targets" />
+    <None Include="buildTransitive\Motils.MonoGame.Gltf.Runtime.targets" Pack="true" PackagePath="buildTransitive\Motils.MonoGame.Gltf.Runtime.targets" />
     <None Include="SHADERS.md" Pack="true" PackagePath="SHADERS.md" />
     <None Include="README.md" Pack="true" PackagePath="\" />
     <!-- The one sample model that ships with the package. Built by ModelLab. -->

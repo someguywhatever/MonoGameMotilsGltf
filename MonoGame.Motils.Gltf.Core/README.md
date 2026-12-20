@@ -1,4 +1,7 @@
-# MonoGame.Motils.Gltf.Core
+# Motils.MonoGame.Gltf.Core
+
+The NuGet package ID is `Motils.MonoGame.Gltf.Core`. The assembly and namespace keep the
+name `MonoGame.Motils.Gltf.Core`.
 
 Core glTF 2.0 reader for `MonoGame.Motils.Gltf`. It reads `.glb` and `.gltf` files into
 CPU scene data: meshes and vertices, materials, textures, images, samplers, nodes, skins,
@@ -41,7 +44,7 @@ variants.
 
 ## Related package
 
-`MonoGame.Motils.Gltf.Runtime` builds on this library to load models into MonoGame GPU
+`Motils.MonoGame.Gltf.Runtime` builds on this library to load models into MonoGame GPU
 resources, play animations and draw them with image-based lighting, shadows and bloom.
 
 ## License
