@@ -64,6 +64,7 @@ package copies `ShowcaseDemo03.glb` next to your app, so you need no content pip
 no model item.
 
 ```csharp
+using System;
 using System.IO;
 using MonoGame.Motils.Gltf.Runtime;
 using Microsoft.Xna.Framework;
@@ -94,6 +95,17 @@ public class Game1 : Game
             enableMouseInput: true, enableDragDrop: true);
 
         _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
+
+        // Fit the actor to a 1.6 unit extent and center it, like the demo apps. Lights and
+        // glass thickness use world units, so another scale changes the look.
+        ModelBounds.Result bounds = ModelBounds.Compute(_model.Model);
+        Vector3 size = bounds.Box.Max - bounds.Box.Min;
+        float maxExtent = MathF.Max(size.X, MathF.Max(size.Y, size.Z));
+        float scale = maxExtent > 1e-6f ? 1.6f / maxExtent : 1f;
+        Vector3 center = (bounds.Box.Min + bounds.Box.Max) * 0.5f;
+        _model.Scale(scale);
+        _model.Orientation(Matrix.Identity);
+        _model.Position(-center * scale);
         if (_model.HasAnimations)
         {
             _model.SelectAnimation(0);

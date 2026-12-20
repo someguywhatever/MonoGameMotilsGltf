@@ -11,6 +11,7 @@ public class MyGame : Game
     private readonly GraphicsDeviceManager _graphics;
     private GltfRuntime _runtime;
     private GltfActor _model;
+    private bool _applyingClientSize;
 
     public MyGame()
     {
@@ -25,6 +26,35 @@ public class MyGame : Game
         Window.AllowUserResizing = true;
     }
 
+    protected override void Initialize()
+    {
+        Window.ClientSizeChanged += OnClientSizeChanged;
+        base.Initialize();
+    }
+
+    // Keeps the back buffer at the window size so the model does not stretch.
+    private void OnClientSizeChanged(object sender, EventArgs e)
+    {
+        if (_applyingClientSize) return;
+
+        int width = Math.Max(320, Window.ClientBounds.Width);
+        int height = Math.Max(240, Window.ClientBounds.Height);
+        if (width == _graphics.PreferredBackBufferWidth &&
+            height == _graphics.PreferredBackBufferHeight) return;
+
+        _applyingClientSize = true;
+        try
+        {
+            _graphics.PreferredBackBufferWidth = width;
+            _graphics.PreferredBackBufferHeight = height;
+            _graphics.ApplyChanges();
+        }
+        finally
+        {
+            _applyingClientSize = false;
+        }
+    }
+
     protected override void LoadContent()
     {
         // Effects, renderer, environment map and camera. Mouse orbit and drag and drop are
@@ -34,9 +64,17 @@ public class MyGame : Game
 
         // Each Load adds an actor. Draw() draws all actors together with the default camera.
         _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
-        _model.Position(0f, 0f, 0f);
+
+        // Fit the actor to a 1.6 unit extent and center it, like the demo apps. Lights and
+        // glass thickness use world units, so another scale changes the look.
+        ModelBounds.Result bounds = ModelBounds.Compute(_model.Model);
+        Vector3 size = bounds.Box.Max - bounds.Box.Min;
+        float maxExtent = System.Math.Max(size.X, System.Math.Max(size.Y, size.Z));
+        float scale = maxExtent > 1e-6f ? 1.6f / maxExtent : 1f;
+        Vector3 center = (bounds.Box.Min + bounds.Box.Max) * 0.5f;
+        _model.Scale(scale);
         _model.Orientation(Matrix.Identity);
-        _model.Scale(1f);
+        _model.Position(-center * scale);
         if (_model.HasAnimations)
         {
             _model.SelectAnimation(0);

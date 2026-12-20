@@ -54,7 +54,17 @@ public class ShaderSourceGame : Game
 
         var loader = new GLTFLoader(GraphicsDevice, modelEffect);
         _model = loader.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
-        _model.Position(0f, 0f, 0f).Orientation(Matrix.Identity).Scale(1f);
+
+        // Fit the actor to a 1.6 unit extent and center it, like the demo apps. Lights and
+        // glass thickness use world units, so another scale changes the look.
+        ModelBounds.Result bounds = ModelBounds.Compute(_model.Model);
+        Vector3 size = bounds.Box.Max - bounds.Box.Min;
+        float maxExtent = MathF.Max(size.X, MathF.Max(size.Y, size.Z));
+        float scale = maxExtent > 1e-6f ? 1.6f / maxExtent : 1f;
+        Vector3 center = (bounds.Box.Min + bounds.Box.Max) * 0.5f;
+        _model.Scale(scale);
+        _model.Orientation(Matrix.Identity);
+        _model.Position(-center * scale);
         if (_model.HasAnimations)
         {
             _model.SelectAnimation(0);
@@ -63,7 +73,9 @@ public class ShaderSourceGame : Game
         _actors.Add(_model);
 
         // Fixed framed camera: the sample does not read mouse or keys.
-        BoundingBox box = ModelBounds.Compute(_model.Model).Box;
+        BoundingBox box = new BoundingBox(
+            (bounds.Box.Min - center) * scale,
+            (bounds.Box.Max - center) * scale);
         float radius = Vector3.Distance(box.Min, box.Max) * 0.5f;
         _camera = new GltfDefaultCamera { EnableInput = false };
         _camera.Frame(box, radius, GraphicsDevice.Viewport.AspectRatio);

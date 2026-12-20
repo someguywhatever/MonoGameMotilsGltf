@@ -123,9 +123,17 @@ public class MyGame : Game
 
         // Each Load adds an actor. Draw() draws all actors together with the default camera.
         _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
-        _model.Position(0f, 0f, 0f);
+
+        // Fit the actor to a 1.6 unit extent and center it, like the demo apps. Lights and
+        // glass thickness use world units, so another scale changes the look.
+        ModelBounds.Result bounds = ModelBounds.Compute(_model.Model);
+        Vector3 size = bounds.Box.Max - bounds.Box.Min;
+        float maxExtent = MathF.Max(size.X, MathF.Max(size.Y, size.Z));
+        float scale = maxExtent > 1e-6f ? 1.6f / maxExtent : 1f;
+        Vector3 center = (bounds.Box.Min + bounds.Box.Max) * 0.5f;
+        _model.Scale(scale);
         _model.Orientation(Matrix.Identity);
-        _model.Scale(1f);
+        _model.Position(-center * scale);
         if (_model.HasAnimations)
         {
             _model.SelectAnimation(0);
@@ -262,7 +270,11 @@ Default behavior:
 
    var loader = new GLTFLoader(GraphicsDevice, modelEffect);
    GltfActor model = loader.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
-   model.Position(0f, 0f, 0f).Orientation(Matrix.Identity).Scale(1f);
+   ModelBounds.Result bounds = ModelBounds.Compute(model.Model);
+   Vector3 size = bounds.Box.Max - bounds.Box.Min;
+   float scale = 1.6f / MathF.Max(1e-6f, Math.Max(size.X, Math.Max(size.Y, size.Z)));
+   Vector3 center = (bounds.Box.Min + bounds.Box.Max) * 0.5f;
+   model.Scale(scale).Orientation(Matrix.Identity).Position(-center * scale);
    ```
 
    `SampleModels/ShowcaseDemo03.glb` is the same model file next to the app as in the
