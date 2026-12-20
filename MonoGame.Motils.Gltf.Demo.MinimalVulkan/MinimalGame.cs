@@ -36,11 +36,10 @@ namespace MonoGame.Motils.Gltf.Demo.MinimalVulkan
             // units, arrange models in a grid and start their first animation.
             _runtime = GltfRuntime.DefaultInitialization(GraphicsDevice, Window,
                 useBasicDefaults: true, enableMouseInput: true, enableDragDrop: true,
-                graphics: _graphics, multiActorView: false);
+                graphics: _graphics, multiActorView: true);
 
             _runtime.Renderer.EnableBloom = false;
-            _runtime.Renderer.EnableDirectionalLights = true;
-            _runtime.Renderer.EnableShadows = true;
+
 
             // The showcase model ships as the default example. Each Load adds an actor;
             // runtime.Draw draws all actors together and the camera frames them.
