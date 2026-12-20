@@ -11,6 +11,7 @@
 		<Description>Core glTF GLB file parsing and scene data library for MonoGame.Motils.Gltf.</Description>
 		<PackageTags>gltf;glb;3d;model;animation;monogame</PackageTags>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
+		<RepositoryUrl>https://github.com/someguywhatever/MonoGameMotilsGltf.git</RepositoryUrl>
 		<GeneratePackageOnBuild>false</GeneratePackageOnBuild>
 	</PropertyGroup>
 

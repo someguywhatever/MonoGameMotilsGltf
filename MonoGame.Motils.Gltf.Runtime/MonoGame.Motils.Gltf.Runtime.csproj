@@ -12,6 +12,7 @@
 	  <PackageTags>gltf;glb;3d;model;animation;monogame</PackageTags>
 	  <PackageLicenseExpression>MIT</PackageLicenseExpression>
 	  <PackageReadmeFile>README.md</PackageReadmeFile>
+	  <RepositoryUrl>https://github.com/someguywhatever/MonoGameMotilsGltf.git</RepositoryUrl>
 	  <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
   </PropertyGroup>
 
