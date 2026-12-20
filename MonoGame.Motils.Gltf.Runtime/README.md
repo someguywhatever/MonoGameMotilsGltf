@@ -12,9 +12,19 @@ a first app needs no content pipeline setup.
 Requires .NET 9 and MonoGame 3.8.5.1. This project is not affiliated with the MonoGame
 Foundation.
 
+## Install
+
+Package page: [`Motils.MonoGame.Gltf.Runtime` 1.0.0 on nuget.org](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime).
+
+```sh
+dotnet add package Motils.MonoGame.Gltf.Runtime --version 1.0.0
+```
+
+This also installs [`Motils.MonoGame.Gltf.Core`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Core) 1.0.0, because Runtime depends on it. Then add the MonoGame packages for your backend from the table below.
+
 ## Package references
 
-`Motils.MonoGame.Gltf.Runtime` depends only on `Motils.MonoGame.Gltf.Core`. It does not
+[`Motils.MonoGame.Gltf.Runtime`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime) depends only on [`Motils.MonoGame.Gltf.Core`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Core). It does not
 bring a MonoGame framework package, because each backend uses its own
 `MonoGame.Framework.dll`. Add the MonoGame packages of your backend next to
 `Motils.MonoGame.Gltf.Runtime`:

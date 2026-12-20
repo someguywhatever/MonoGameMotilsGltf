@@ -10,6 +10,20 @@ no graphics device, so it also works in tools and tests.
 
 Requires .NET 9. This project is not affiliated with the MonoGame Foundation.
 
+## Install
+
+Package page: [`Motils.MonoGame.Gltf.Core` 1.0.0 on nuget.org](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Core).
+
+```sh
+dotnet add package Motils.MonoGame.Gltf.Core --version 1.0.0
+```
+
+Or add this item to your project file:
+
+```xml
+<PackageReference Include="Motils.MonoGame.Gltf.Core" Version="1.0.0" />
+```
+
 ## Use
 
 ```csharp
@@ -44,8 +58,9 @@ variants.
 
 ## Related package
 
-`Motils.MonoGame.Gltf.Runtime` builds on this library to load models into MonoGame GPU
-resources, play animations and draw them with image-based lighting, shadows and bloom.
+[`Motils.MonoGame.Gltf.Runtime`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime)
+builds on this library to load models into MonoGame GPU resources, play animations and
+draw them with image-based lighting, shadows and bloom.
 
 ## License
 
