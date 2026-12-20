@@ -1,0 +1,15 @@
+A few instructions I'd give
+I'd make these requirements explicit:
+1. Preserve existing functionality. Don't redesign or simplify the loader during migration.
+2. Keep Core completely independent of MonoGame. No graphics types, GPU resources, or MonoGame references.
+3. Keep graphics integration in MonoGame. This includes GPU resource creation and conversion from Core scene data.
+4. Keep the model renderer in MonoGame.Motils.Gltf.Runtime. The reusable renderer draws the model with its PBR, skinning, morphing, batching, instancing, lighting and animation playback. The MonoGame.Motils.Gltf.Demo.Vulkan app owns only the window, camera, input, game loop and sample models. MonoGame.Motils.Gltf.Demo.Vulkan must not contain renderer or playback code.
+5. Preserve the existing Vulkan configuration. MonoGame 3.8.5.1, DesktopVK, and the current runtime packages.
+6. Preserve MonoGame public APIs where practical. Avoid unnecessary renaming in MonoGame.Motils.Gltf.Runtime. Core scene types get their own names (for example GltfModel) because Core has a different job from the runtime model.
+7. Build and test after migration. Compare the results against the original application.
+One additional point: make sure you don't accidentally introduce circular project references. The dependency direction must remain:
+
+Demo.Vulkan -> Runtime -> Core
+
+My recommendation
+Keep the original project untouched as a working reference until the new solution has passed functional testing.

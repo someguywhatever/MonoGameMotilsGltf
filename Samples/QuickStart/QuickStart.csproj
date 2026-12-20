@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <MonoGamePlatform>DesktopVK</MonoGamePlatform>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MonoGame.Framework.Native" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Windows.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Mac.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Linux.Vulkan" Version="3.8.5.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Repo sample: uses the local projects. In your own app, remove this ProjectReference
+         and add <PackageReference Include="MonoGame.Motils.Gltf.Runtime" Version="1.0.0" /> instead
+         (see MonoGame.Motils.Gltf.Runtime/README.md). -->
+    <ProjectReference Include="../../MonoGame.Motils.Gltf.Runtime/MonoGame.Motils.Gltf.Runtime.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="SampleModels/model.glb" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

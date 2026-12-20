@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+
+	  <PackageId>MonoGame.Motils.Gltf.Runtime</PackageId>
+	  <Version>1.0.0</Version>
+	  <Authors>Will Motil</Authors>
+	  <Description>MonoGame model runtime for MonoGame.Motils.Gltf.Core: GLB loading into GPU resources, material setup, animation playback and model rendering.</Description>
+	  <PackageTags>gltf;glb;3d;model;animation;monogame</PackageTags>
+	  <PackageLicenseExpression>MIT</PackageLicenseExpression>
+	  <PackageReadmeFile>README.md</PackageReadmeFile>
+	  <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MonoGame.Motils.Gltf.Core\MonoGame.Motils.Gltf.Core.csproj" />
+  </ItemGroup>
+
+	<ItemGroup>
+		<!-- Compile reference only. The package does not flow MonoGame.Framework.dll to consumers:
+		     every MonoGame app adds its own platform package. Flowing MonoGame.Framework.Native
+		     would replace the DesktopGL MonoGame.Framework.dll in an OpenGL consumer. -->
+		<PackageReference Include="MonoGame.Framework.Native" Version="3.8.5.1" PrivateAssets="all" />
+	</ItemGroup>
+
+  	<ItemGroup>
+		<!-- Shaders compiled for each graphics backend (Vulkan, OpenGL, DirectX 12) and the
+		     default environment image are packed in the assembly so a consumer needs no
+		     content pipeline setup. -->
+		<EmbeddedResource Include="Content\Compiled\DesktopVK\GltfEffect.mgfx" LogicalName="MonoGame.Motils.Gltf.Runtime.Content.Compiled.DesktopVK.GltfEffect.mgfx" />
+		<EmbeddedResource Include="Content\Compiled\DesktopVK\DisplayEffect.mgfx" LogicalName="MonoGame.Motils.Gltf.Runtime.Content.Compiled.DesktopVK.DisplayEffect.mgfx" />
+		<EmbeddedResource Include="Content\Compiled\DesktopGL\GltfEffect.mgfx" LogicalName="MonoGame.Motils.Gltf.Runtime.Content.Compiled.DesktopGL.GltfEffect.mgfx" />
+		<EmbeddedResource Include="Content\Compiled\DesktopGL\DisplayEffect.mgfx" LogicalName="MonoGame.Motils.Gltf.Runtime.Content.Compiled.DesktopGL.DisplayEffect.mgfx" />
+		<EmbeddedResource Include="Content\Compiled\WindowsDX12\GltfEffect.mgfx" LogicalName="MonoGame.Motils.Gltf.Runtime.Content.Compiled.WindowsDX12.GltfEffect.mgfx" />
+		<EmbeddedResource Include="Content\Compiled\WindowsDX12\DisplayEffect.mgfx" LogicalName="MonoGame.Motils.Gltf.Runtime.Content.Compiled.WindowsDX12.DisplayEffect.mgfx" />
+		<EmbeddedResource Include="Assets\DefaultEnvironment.png" LogicalName="MonoGame.Motils.Gltf.Runtime.Assets.DefaultEnvironment.png" />
+	</ItemGroup>
+	<ItemGroup>
+		<None Include="Content\GltfEffect.fx" Pack="true" PackagePath="contentFiles\any\any\Content\MonoGame.Motils.Gltf\GltfEffect.fx" />
+    <None Include="Content\DisplayEffect.fx" Pack="true" PackagePath="contentFiles\any\any\Content\MonoGame.Motils.Gltf\DisplayEffect.fx" />
+    <None Include="buildTransitive\MonoGame.Motils.Gltf.Runtime.targets" Pack="true" PackagePath="buildTransitive\MonoGame.Motils.Gltf.Runtime.targets" />
+    <None Include="SHADERS.md" Pack="true" PackagePath="SHADERS.md" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <!-- The one sample model that ships with the package. Built by ModelLab. -->
+    <None Include="..\MonoGame.Motils.Gltf.ModelLab\Models\ShowcaseDemo03.glb" Pack="true" PackagePath="contentFiles\any\any\SampleModels\ShowcaseDemo03.glb" BuildAction="None" PackageCopyToOutput="true" />
+  </ItemGroup>
+
+</Project>

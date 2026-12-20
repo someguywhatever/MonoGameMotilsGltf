@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <TieredCompilation>false</TieredCompilation>
+    <MonoGamePlatform>DesktopVK</MonoGamePlatform>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="SampleModels\**\*.glb" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MonoGame.Framework.Native" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Windows.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Mac.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Linux.Vulkan" Version="3.8.5.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MonoGame.Motils.Gltf.Runtime\MonoGame.Motils.Gltf.Runtime.csproj" />
+  </ItemGroup>
+</Project>

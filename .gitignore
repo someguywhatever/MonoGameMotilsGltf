@@ -1,0 +1,12 @@
+# Build output
+bin/
+obj/
+
+# Local NuGet packages (pack with: dotnet pack -o artifacts)
+artifacts/
+
+# IDE and user files
+.vs/
+*.user
+*.suo
+*.mgstats

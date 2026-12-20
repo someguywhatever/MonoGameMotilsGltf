@@ -1,0 +1,237 @@
+MonoGame DesktopGL effect bug: constant-buffer offsets shift after a skipped register
+======================================================================================
+
+What this file is
+-----------------
+This note documents a bug in MonoGame's effect compiler for the DesktopGL profile
+(3.8.5.1, and still present on the develop branch on 2026-12-19). It explains what
+happens, how to spot it, where the code is, and how to fix it. It also documents the
+shader-source workaround this project uses so a clean DesktopGL compile works today.
+
+The bug is not fixed in MonoGame. Do not remove the workaround in GltfEffect.fx unless
+MonoGame fixes the compiler or you replace the workaround with one of the fixes below.
+
+
+Short version
+-------------
+MojoShader's GLSL output packs only constant registers that the shader bytecode really
+uses into one vec4 array: "#define ps_cN ps_uniforms_vec4[slot]".
+
+MonoGame builds its GL constant-buffer layout from the shader's CTAB symbol table:
+it adds up each symbol's register_count and sets each parameter's offset to
+register_index * 16 bytes.
+
+If fxc leaves one constant register unreferenced inside a symbol's register range (for
+example one row/column of a matrix that the pixel shader never reads), MojoShader packs
+the used registers densely (slot = register - 1 after the hole) while MonoGame still
+counts the hole. Every parameter after the hole is then uploaded 16 bytes too high.
+No error is reported. The shader compiles and draws, but reads wrong uniform values.
+
+
+Evidence from this project (GltfEffect.fx, before the workaround)
+-----------------------------------------------------------------
+Compiled with dotnet-mgcb 3.8.5.1:
+  /platform:DesktopGL
+  /processorParam:DebugMode=Debug
+  /processorParam:Defines=
+  /processorParam:Version=3.8.5.1
+
+MGFX constant buffers vs GLSL uniform arrays:
+  CB0 "ps_uniforms_vec4"  MGFX size 2880 bytes (180 vec4)  GLSL uniform vec4 ps_uniforms_vec4[179]
+  CB2 "ps_uniforms_vec4"  MGFX size 2832 bytes (177 vec4)  GLSL uniform vec4 ps_uniforms_vec4[176]
+  CB4 "ps_uniforms_vec4"  MGFX size 2896 bytes (181 vec4)  GLSL uniform vec4 ps_uniforms_vec4[180]
+
+Generated GLSL inside the compiled GL effect (four lit pixel shaders):
+  #define ps_c88 ps_uniforms_vec4[88]
+  #define ps_c89 ps_uniforms_vec4[89]
+  #define ps_c91 ps_uniforms_vec4[90]      <-- ps_c90 is not defined, c91 maps to slot 90
+  #define ps_c92 ps_uniforms_vec4[91]
+  ...
+  #define ps_c179 ps_uniforms_vec4[178]
+So the D3D pixel-shader constant register c90 is never referenced by the bytecode, and
+every register after c90 is packed one slot (16 bytes) lower in the GLSL array than
+MonoGame's CTAB offsets expect.
+
+MonoGame's CB0 offsets:
+  arrays (7 x 12 regs): 0 .. 1343
+  View         @ 1344 (regs 84..87)
+  Projection   @ 1408 (regs 88..91; its 4x4 columns include the dead register c90)
+  NumLights    @ 1472 (reg 92)  <-- GLSL reads this at slot 91 = byte 1456
+  Exposure     @ 1488 (reg 93)  <-- GLSL reads this at slot 92 = byte 1472
+  ... every later parameter is 16 bytes too high on DesktopGL.
+
+Why register c90 is skipped in this shader:
+  In TransmissionBackdropUv and the diffuse-transmission path, GltfEffect.fx computes
+      float4 clip = mul(float4(P, 1.0f), mul(View, Projection));
+  and uses only clip.x, clip.y and clip.w (clip.z is never read).
+  fxc's ps_3_0 codegen drops the constant-register read that would compute clip.z
+  (Projection column 2, ps_c90). The CTAB still describes Projection as a 4x4 matrix
+  occupying 4 registers at c88..c91. MojoShader emits uniforms only for registers that
+  appear in bytecode, so c90 is missing from the GLSL uniform array.
+
+
+Where the bug lives in MonoGame
+-------------------------------
+Checked in MonoGame 3.8.5.1 (commit 76ed1c24f7dbe91421023c553978fa723548b22a).
+The same two files on the develop branch were byte-identical on 2026-12-19.
+
+1) Tools/MonoGame.Effect.Compiler/Effect/ShaderData.mojo.cs
+   - CreateGLSL() starts at line 11. It calls MOJOSHADER_parse("glsl", ...) at line 16.
+   - Lines 59-69: sorts CTAB symbols (array symbols first, then by register_index).
+   - Lines 78-103: overwrites each symbol's register_index with a running sum of
+     register_count per register set. For float4 uniforms:
+         line 88:  case MOJOSHADER_SYMREGSET_FLOAT4:
+         line 89:      symbols[i].register_index = float4_index;
+         line 90:      float4_index += symbols[i].register_count;
+     This assumes MojoShader's GLSL array contains every counted register with no holes.
+   - Lines 146-156: builds a ConstantBufferData per set from these symbols:
+         line 148:  var cbuffer = new ConstantBufferData(symbol_types[i].name, ...)
+   - Line 163: "var glslCode = parseData.output;" is where the real GLSL mapping is
+     available but never compared with the symbol layout.
+
+2) Tools/MonoGame.Effect.Compiler/Effect/ConstantBufferData.mojo.cs
+   - Constructor lines 14-40:
+         line 30:  var offset = (int)symbol.register_index * registerSize;   // 16 bytes
+         line 37:  maxRegister = Math.Max(maxRegister, symbol.register_index + symbol.register_count);
+         line 40:  Size = Math.Max(maxRegister - minRegister, 0) * registerSize;
+     The parameter offset and buffer size come from CTAB register counts, not from the
+     GLSL "#define ps_cN ps_uniforms_vec4[slot]" lines.
+
+3) Runtime (offset values are used unchanged):
+   - MonoGame.Framework/Graphics/Shader/ConstantBuffer.cs line 168-171:
+         var offset = _offsets[p]; ... SetParameter(offset, param);
+   - MonoGame.Framework/Platform/Graphics/Shader/ConstantBuffer.OpenGL.cs line 75:
+         GL.Uniform4(_location, _buffer.Length / 16, (float*)bytePtr);
+     This uploads _parameters.Length / 16 vec4 values to ps_uniforms_vec4 starting at
+     byte 0, so MonoGame's offset 1472 writes slot 92 while the GLSL reads slot 91.
+
+MojoShader side (upstream icculus/mojoshader; MonoGame ships a prebuilt build in the
+mgcb tool, so line numbers in the bundled copy can differ slightly - function names are
+the same):
+   - mojoshader.c process_definitions() (line ~3551):
+       lines ~3666-3680: used constant arrays get the first slots
+           ctx->profile->array_emitter(ctx, var);
+           ctx->uniform_float4_count += var->count;
+       lines ~3685-3724: each used uniform in ctx->uniforms gets
+           ctx->profile->uniform_emitter(ctx, item->regtype, item->regnum, var);
+       line ~3718: case REG_TYPE_CONST: ctx->uniform_float4_count++; break;
+       line ~3869: ctx->profile->finalize_emitter(ctx);
+     ctx->uniforms only contains registers that the bytecode actually references, so a
+     register skipped by fxc is absent and later registers pack down by one slot.
+   - profiles/mojoshader_profile_glsl.c:
+       line 649:  emit_GLSL_finalize() emits the packed array size
+       line 664:  output_GLSL_uniform_array(ctx, REG_TYPE_CONST, ctx->uniform_float4_count);
+       line 798:  emit_GLSL_uniform()
+       line 819:  index = ctx->uniform_float4_count;
+       line 827/846: output_line(ctx, "#define %s %s[%d]", varname, name, index);
+     (Upstream main checked 2026-12-19.)
+
+
+How to fix it in MonoGame (two options)
+---------------------------------------
+Fix A - compiler uses the layout MojoShader actually generated (recommended)
+  In ShaderData.mojo.cs CreateGLSL(), after "var glslCode = parseData.output;" (line 163),
+  parse the generated GLSL instead of trusting CTAB running sums:
+
+    // Example sketch (C#):
+    // 1. Per stage ("ps" or "vs"), match:
+    //      uniform vec4 ps_uniforms_vec4[COUNT];
+    //      #define ps_cN ps_uniforms_vec4[SLOT]
+    //    and build regToSlot[N] = SLOT, arraySize = COUNT.
+    // 2. For arrays, MojoShader emits "#define ARRAYBASE_<reg> <slot>" (emit_GLSL_array,
+    //    mojoshader_profile_glsl.c line 727); map the array symbol's registers to
+    //    slot .. slot + register_count - 1.
+    // 3. For each CTAB symbol keep the original D3D register_index and use
+    //    offset = regToSlot[symbol.register_index] * 16 (instead of the running-sum
+    //    register_index * 16 in ConstantBufferData.mojo.cs line 30).
+    // 4. Set ConstantBufferData.Size = arraySize * 16.
+    // Caveat: if a matrix symbol contains a skipped register in the middle (this bug),
+    // a single base offset plus a linear 64-byte matrix write cannot fill non-contiguous
+    // slots. Either map each matrix column to its own mapped slot when the runtime
+    // uploads it, or use Fix B so holes stay in place.
+
+Fix B - MojoShader stops removing holes in the uniform array (smaller change)
+  In mojoshader.c process_definitions(), after the arrays loop (line ~3683), remember
+  array_total = ctx->uniform_float4_count and first non-array register number; then for
+  each non-array CONST item make emit_GLSL_uniform() use
+      slot = array_total + (item->regnum - first_nonarray_regnum)
+  instead of uniform_float4_count, and leave the hole slots unused. Then the final
+  uniform_float4_count (array size) equals array_total + (max_nonarray_regnum -
+  first_nonarray_regnum + 1). Because emit_GLSL_uniform reads ctx->uniform_float4_count
+  directly (mojoshader_profile_glsl.c line 819), one way is to set uniform_float4_count
+  to that slot just before uniform_emitter and let the existing increment at line 3718
+  advance it. Do the same for REG_TYPE_CONSTINT and REG_TYPE_CONSTBOOL.
+  Result: ps_c90 would map to slot 90 and ps_c91 to slot 91, and the array size becomes
+  180, so MonoGame's CTAB offsets match. This keeps matrix uploads contiguous (a dead
+  column still occupies its slot).
+
+  A quick temporary workaround (what was tried first here) is to patch offsets >= the
+  first hole by -16 bytes in the compiled .mgfx. That fixes parameters after the hole
+  but does NOT fix a hole inside a matrix (the 4x4 Projection write overlaps the next
+  parameter slot). Prefer Fix A/B or the shader workaround below.
+
+
+Workaround in this project (shader source, DesktopGL only)
+----------------------------------------------------------
+GltfEffect.fx contains two #if OPENGL blocks that read clip.z in the transmission
+projection helpers (TransmissionBackdropUv and the diffuse-transmission path):
+
+    float4 clip = mul(float4(P, 1.0f), mul(View, Projection));
+#if OPENGL
+    if (clip.z > 65536.0f)
+        return float2(0.0f, 0.0f);   // or float3(0.0f, 0.0f, 0.0f) in the diffuse path
+#endif
+
+Reading clip.z makes fxc keep all four Projection registers referenced (c88..c91), so
+MojoShader packs 180/177/181 slots and MonoGame's offsets match. The branch returns
+saturated-safe zero UV for an impossible clip.z value; the normal path is unchanged.
+
+Notes on the workaround:
+  - Keep the code inside #if OPENGL. Vulkan and DX12 compile the other branch, and their
+    compiled .mgfx files were byte-identical before and after this change (verified by
+    md5sum and runtime pixel comparison).
+  - Do not write "clip.z != clip.z" (NaN self-check): fxc folds it to false and the hole
+    comes back. Do not use a huge literal such as 1e30f: MojoShader's float formatter
+    emits an invalid GLSL literal (1000000015047466219876688855040.0.025) and the GL
+    shader fails to compile. 65536.0f prints and compiles correctly.
+  - After any shader change, verify the clean DesktopGL compile:
+      * every "#define ps_cN ps_uniforms_vec4[M]" (and vs_) must have M == N;
+      * "uniform vec4 ps_uniforms_vec4[K]" must equal the matching MGFX cbuffer
+        size / 16 (for this effect: 2880 -> 180, 2832 -> 177, 2896 -> 181);
+      * there must be no missing ps_cN between ps_c0 and the last define.
+    If the gap returns, the constant-buffer offsets are wrong again on DesktopGL.
+
+
+Draft forum post
+----------------
+Title: DesktopGL effect compiler: cbuffer offsets shift by 16 bytes when fxc skips a
+constant register (MonoGame 3.8.5.1, still on develop)
+
+Body:
+MonoGame's GL effect compiler computes cbuffer parameter offsets and sizes from the
+CTAB symbols (ShaderData.mojo.cs lines 78-103 renumber symbols with running
+register_count sums; ConstantBufferData.mojo.cs lines 30 and 40 turn those into
+offset = register_index * 16 and Size = register_count * 16).
+
+MojoShader's GLSL emitter instead packs only constant registers that the bytecode
+actually references (mojoshader.c process_definitions, ~line 3685-3724, and
+mojoshader_profile_glsl.c emit_GLSL_uniform ~line 798: #define ps_cN
+ps_uniforms_vec4[slot]). If fxc leaves a constant register unreferenced inside a
+symbol's range, MojoShader omits it and packs all later registers one slot lower, while
+MonoGame still counts it.
+
+In our pixel shader, Projection is a 4x4 matrix at c88..c91. The shader projects a point
+with mul(float4(P, 1), mul(View, Projection)) and only uses clip.x, clip.y and clip.w,
+so fxc never references Projection's third column (ps_c90). The generated GLSL has
+#define ps_c89 ps_uniforms_vec4[89] and then #define ps_c91 ps_uniforms_vec4[90]
+(no ps_c90), and uniform vec4 ps_uniforms_vec4[179], while MonoGame emits a 2880-byte
+cbuffer (180 vec4). Every parameter from NumLights (offset 1472) onward is uploaded
+one vec4 too high. Two other pixel-shader cbuffers show the same: 2832 bytes vs 176
+vec4s and 2896 bytes vs 180 vec4s. The effect compiles with no warning and renders with
+wrong uniform values.
+
+Suggested fix (compiler): use the GLSL mapping that MojoShader generated
+("#define ps_cN ps_uniforms_vec4[M]" and the uniform array size) for parameter offsets
+and cbuffer sizes, or preserve register-number holes when packing uniforms in
+MojoShader's GLSL profile (e.g. slot = base + (regnum - first_regnum) so a skipped
+register maps to an unused slot). I can share a small repro .fx if useful.

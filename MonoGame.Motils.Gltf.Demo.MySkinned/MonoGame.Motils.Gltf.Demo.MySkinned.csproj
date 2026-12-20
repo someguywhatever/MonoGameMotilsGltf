@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <TieredCompilation>false</TieredCompilation>
+    <MonoGamePlatform>DesktopGL</MonoGamePlatform>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="..\MonoGame.Motils.Gltf.Demo.Vulkan\SampleModels\SkinnedMetalRoughTest.glb" Link="SampleModels\SkinnedMetalRoughTest.glb" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MonoGame.Motils.Gltf.Demo.Vulkan\SampleModels\ReferenceGrid.glb" Link="SampleModels\ReferenceGrid.glb" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MonoGame.Framework.DesktopGL" Version="3.8.5.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MonoGame.Motils.Gltf.Core\MonoGame.Motils.Gltf.Core.csproj" />
+  </ItemGroup>
+</Project>

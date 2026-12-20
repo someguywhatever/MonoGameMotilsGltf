@@ -1,0 +1,23 @@
+<Project>
+  <!-- Copies the MonoGame effect sources shipped with the package into the consumer's
+       Content/MonoGame.Motils.Gltf folder before the MonoGame content builder runs. Add the
+       matching #begin ... #end entries from SHADERS.md to the consumer's Content.mgcb file.
+       A file is copied only when it does not exist in the consumer project yet, so edits
+       to the consumer's copies survive later rebuilds. -->
+  <PropertyGroup>
+    <MonoGameMotilsGltfShaderSourceDir Condition="'$(MonoGameMotilsGltfShaderSourceDir)' == ''">$(MSBuildThisFileDirectory)../contentFiles/any/any/Content/MonoGame.Motils.Gltf/</MonoGameMotilsGltfShaderSourceDir>
+    <MonoGameMotilsGltfShaderTargetDir>$(MSBuildProjectDirectory)/Content/MonoGame.Motils.Gltf/</MonoGameMotilsGltfShaderTargetDir>
+  </PropertyGroup>
+
+  <Target Name="CopyMonoGameMotilsGltfShaders"
+          BeforeTargets="CollectContentReferences"
+          Condition="Exists('$(MonoGameMotilsGltfShaderSourceDir)GltfEffect.fx')">
+    <MakeDir Directories="$(MonoGameMotilsGltfShaderTargetDir)" />
+    <Copy SourceFiles="$(MonoGameMotilsGltfShaderSourceDir)GltfEffect.fx"
+          DestinationFolder="$(MonoGameMotilsGltfShaderTargetDir)"
+          Condition="!Exists('$(MonoGameMotilsGltfShaderTargetDir)GltfEffect.fx')" />
+    <Copy SourceFiles="$(MonoGameMotilsGltfShaderSourceDir)DisplayEffect.fx"
+          DestinationFolder="$(MonoGameMotilsGltfShaderTargetDir)"
+          Condition="!Exists('$(MonoGameMotilsGltfShaderTargetDir)DisplayEffect.fx')" />
+  </Target>
+</Project>
