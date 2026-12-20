@@ -100,6 +100,9 @@ public class Game1 : Game
     private readonly GraphicsDeviceManager _graphics;
     private GltfRuntime _runtime;
     private GltfActor _model;
+    private SpriteBatch _spriteBatch;
+
+    private bool _applyingClientSize;
 
     public Game1()
     {
@@ -110,11 +113,50 @@ public class Game1 : Game
             PreferredBackBufferWidth = 1280,
             PreferredBackBufferHeight = 720
         };
+
+        Content.RootDirectory = "Content";
         IsMouseVisible = true;
+        Window.AllowUserResizing = true;
+
+        Window.ClientSizeChanged += OnClientSizeChanged;
+
+    }
+
+    protected override void Initialize()
+    {
+        // TODO: Add your initialization logic here
+
+        base.Initialize();
+    }
+
+    private void OnClientSizeChanged(object sender, EventArgs e)
+    {
+        if (_applyingClientSize) return;
+
+        int width = Math.Max(320, Window.ClientBounds.Width);
+        int height = Math.Max(240, Window.ClientBounds.Height);
+        if (width == _graphics.PreferredBackBufferWidth &&
+            height == _graphics.PreferredBackBufferHeight) return;
+
+        _applyingClientSize = true;
+        try
+        {
+            _graphics.PreferredBackBufferWidth = width;
+            _graphics.PreferredBackBufferHeight = height;
+            _graphics.ApplyChanges();
+        }
+        finally
+        {
+            _applyingClientSize = false;
+        }
     }
 
     protected override void LoadContent()
     {
+        _spriteBatch = new SpriteBatch(GraphicsDevice);
+
+        // TODO: use this.Content to load your game content here
+
         // Effects, renderer, environment map and camera. Drag orbits, wheel zooms.
         _runtime = GltfRuntime.DefaultInitialization(GraphicsDevice, Window,
             enableMouseInput: true, enableDragDrop: true);
@@ -147,6 +189,10 @@ public class Game1 : Game
 
     protected override void Draw(GameTime gameTime)
     {
+        GraphicsDevice.Clear(Color.CornflowerBlue);
+
+        // TODO: Add your drawing code here
+
         _runtime.Draw();
         base.Draw(gameTime);
     }
