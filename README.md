@@ -20,7 +20,7 @@ the two shader routes, and with [SHADERS.md](MonoGame.Motils.Gltf.Runtime/SHADER
 shader techniques, parameters and backend limits.
 
 Once you have a running window if you have drag and drop enabled.
-You can drop GLB's into the running window to view them similarly to other viewers in monogame.
+You can drop GLB's into the running window to view them in monogame similar to other viewers.
 In this case however you have access programmatically to the GLB itself and actors of them.
 You can bypass the Runtime and retrieve the loaded model data from the core itself if desired.
 
