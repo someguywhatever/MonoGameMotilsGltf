@@ -86,7 +86,9 @@ to add a model.
 Add [`Motils.MonoGame.Gltf.Runtime`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime) 1.0.0 and the MonoGame packages for your backend (see the
 [Runtime README](MonoGame.Motils.Gltf.Runtime/README.md)), then add this `Game1.cs`. The
 package copies `ShowcaseDemo03.glb` next to your app, so you need no content pipeline and
-no model item.
+no model item. The basic defaults fit the model, handle window resize and load dropped
+files as new models in a grid. Pass `multiActorView: false` to act like a web viewer:
+only the newest model is shown.
 
 ```csharp
 using System;
@@ -100,9 +102,6 @@ public class Game1 : Game
     private readonly GraphicsDeviceManager _graphics;
     private GltfRuntime _runtime;
     private GltfActor _model;
-    private SpriteBatch _spriteBatch;
-
-    private bool _applyingClientSize;
 
     public Game1()
     {
@@ -113,71 +112,20 @@ public class Game1 : Game
             PreferredBackBufferWidth = 1280,
             PreferredBackBufferHeight = 720
         };
-
-        Content.RootDirectory = "Content";
         IsMouseVisible = true;
         Window.AllowUserResizing = true;
-
-        Window.ClientSizeChanged += OnClientSizeChanged;
-
-    }
-
-    protected override void Initialize()
-    {
-        // TODO: Add your initialization logic here
-
-        base.Initialize();
-    }
-
-    private void OnClientSizeChanged(object sender, EventArgs e)
-    {
-        if (_applyingClientSize) return;
-
-        int width = Math.Max(320, Window.ClientBounds.Width);
-        int height = Math.Max(240, Window.ClientBounds.Height);
-        if (width == _graphics.PreferredBackBufferWidth &&
-            height == _graphics.PreferredBackBufferHeight) return;
-
-        _applyingClientSize = true;
-        try
-        {
-            _graphics.PreferredBackBufferWidth = width;
-            _graphics.PreferredBackBufferHeight = height;
-            _graphics.ApplyChanges();
-        }
-        finally
-        {
-            _applyingClientSize = false;
-        }
     }
 
     protected override void LoadContent()
     {
-        _spriteBatch = new SpriteBatch(GraphicsDevice);
-
-        // TODO: use this.Content to load your game content here
-
-        // Effects, renderer, environment map and camera. Drag orbits, wheel zooms.
+        // Effects, renderer, environment map, camera and window resizing. Basic defaults
+        // fit each model to 1.6 units, arrange models in a grid and start animations.
+        // multiActorView: false acts like a web viewer: only the newest model is shown.
         _runtime = GltfRuntime.DefaultInitialization(GraphicsDevice, Window,
-            enableMouseInput: true, enableDragDrop: true);
+            enableMouseInput: true, enableDragDrop: true,
+            graphics: _graphics, multiActorView: true);
 
         _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
-
-        // Fit the actor to a 1.6 unit extent and center it, like the demo apps. Lights and
-        // glass thickness use world units, so another scale changes the look.
-        ModelBounds.Result bounds = ModelBounds.Compute(_model.Model);
-        Vector3 size = bounds.Box.Max - bounds.Box.Min;
-        float maxExtent = MathF.Max(size.X, MathF.Max(size.Y, size.Z));
-        float scale = maxExtent > 1e-6f ? 1.6f / maxExtent : 1f;
-        Vector3 center = (bounds.Box.Min + bounds.Box.Max) * 0.5f;
-        _model.Scale(scale);
-        _model.Orientation(Matrix.Identity);
-        _model.Position(-center * scale);
-        if (_model.HasAnimations)
-        {
-            _model.SelectAnimation(0);
-            _model.Animate(true);
-        }
     }
 
     protected override void Update(GameTime gameTime)
@@ -189,10 +137,6 @@ public class Game1 : Game
 
     protected override void Draw(GameTime gameTime)
     {
-        GraphicsDevice.Clear(Color.CornflowerBlue);
-
-        // TODO: Add your drawing code here
-
         _runtime.Draw();
         base.Draw(gameTime);
     }

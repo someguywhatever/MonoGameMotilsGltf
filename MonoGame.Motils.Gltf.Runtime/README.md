@@ -40,9 +40,14 @@ bring a MonoGame framework package, because each backend uses its own
 `GltfRuntime.DefaultInitialization` creates the effects from the bytes embedded in
 `MonoGame.Motils.Gltf.Runtime.dll` for the active backend. With basic defaults it also
 loads the embedded default environment image, sets the reference look and makes a framed
-orbit camera. Mouse input and drag and drop are opt-in, and the package adds no keyboard
-handling. No need to add a Content folder, a `.mgcb` file or shader copies for this route.
-This is just out of the box a viewer drag and drop can be enabled for viewing .glb files.
+orbit camera. Basic defaults fit each model to a 1.6 unit extent, arrange several models
+in a grid and start their first animation. Pass your `GraphicsDeviceManager` as
+`graphics:` and the runtime keeps the back buffer at the window size. Pass
+`multiActorView: false` to act like a web viewer: each new model replaces the previous
+one, so only the newest model is shown. Mouse input and drag and drop are opt-in, and the
+package adds no keyboard handling. No need to add a Content folder, a `.mgcb` file or
+shader copies for this route. This is just out of the box a viewer drag and drop can be
+enabled for viewing .glb files.
 
 ### 1. Project file
 
@@ -131,28 +136,16 @@ public class MyGame : Game
     protected override void LoadContent()
     {
         // Effects, renderer, environment map and camera. Mouse orbit and drag and drop are
-        // opt-in; this sample turns both on.
+        // opt-in; this sample turns both on. graphics: _graphics lets the runtime keep the
+        // back buffer at the window size. multiActorView: false acts like a web viewer:
+        // only the newest model is shown.
         _runtime = GltfRuntime.DefaultInitialization(GraphicsDevice, Window,
-            enableMouseInput: true, enableDragDrop: true);
+            enableMouseInput: true, enableDragDrop: true,
+            graphics: _graphics, multiActorView: true);
 
-        // Each Load adds an actor. Draw() draws all actors together with the default camera.
+        // Each Load adds an actor. Basic defaults fit it, place it in the grid and start
+        // its first animation. Draw() draws all actors together with the default camera.
         _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
-
-        // Fit the actor to a 1.6 unit extent and center it, like the demo apps. Lights and
-        // glass thickness use world units, so another scale changes the look.
-        ModelBounds.Result bounds = ModelBounds.Compute(_model.Model);
-        Vector3 size = bounds.Box.Max - bounds.Box.Min;
-        float maxExtent = MathF.Max(size.X, MathF.Max(size.Y, size.Z));
-        float scale = maxExtent > 1e-6f ? 1.6f / maxExtent : 1f;
-        Vector3 center = (bounds.Box.Min + bounds.Box.Max) * 0.5f;
-        _model.Scale(scale);
-        _model.Orientation(Matrix.Identity);
-        _model.Position(-center * scale);
-        if (_model.HasAnimations)
-        {
-            _model.SelectAnimation(0);
-            _model.Animate(true);
-        }
 
         // Optional renderer options (values shown are the defaults):
         // _runtime.Renderer.EnableShadows = true;
@@ -201,9 +194,15 @@ Default behavior:
   `enableDragDrop: true` subscribes to `Window.FileDrop`. To drive the camera yourself,
   leave mouse input off and set yaw, pitch, distance and target on `runtime.Camera`.
   The package reads no keys.
+- With basic defaults, each loaded or dropped model is fitted to a 1.6 unit extent,
+  centered and placed in a grid. `runtime.MultiActorView` is on by default: all models
+  stay in the scene. Set it to `false` (or pass `multiActorView: false`) to act like a
+  web viewer: each new model removes the previous one, so only the newest model is shown.
 - Dropped `.glb` files (when drag and drop is on) add actors and start their first
   animation. `runtime.Add(actor)` adds an actor from `runtime.Loader`,
   `runtime.Remove(actor)` removes it and `runtime.FrameCamera()` frames the actors again.
+  `runtime.FitActor(actor)`, `runtime.ArrangeGrid()` and `runtime.ResizeToWindow()` are
+  public, so an app can reuse the fit, the grid and the resize itself.
 - Bloom is a separate display technique (`DisplayBloom`) with its own chain
   (`BloomPrefilter`, `BloomDown`, `BloomUp`). It is off in the basic defaults. Turn it on
   with `runtime.Renderer.EnableBloom = true`. `BloomThreshold` is linear radiance

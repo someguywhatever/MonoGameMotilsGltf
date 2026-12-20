@@ -10,17 +10,25 @@ namespace MonoGame.Motils.Gltf.Runtime
 {
     // Default setup for a first-time consumer. One call creates the renderer from the
     // compiled shaders packed in this assembly, loads the environment map, sets the
-    // showroom look and makes a framed orbit camera. Load a model, place it and draw it.
-    // Everything stays reachable: Renderer, Loader, Camera, ModelEffect and DisplayEffect
-    // are public, and Game1-style code can keep using the lower-level API directly.
+    // showroom look and makes a framed orbit camera. Everything stays reachable:
+    // Renderer, Loader, Camera, ModelEffect and DisplayEffect are public, and
+    // Game1-style code can keep using the lower-level API directly.
     public sealed class GltfRuntime : IDisposable
     {
+        // Basic defaults fit each model to this extent and arrange several actors in a grid.
+        private const float DefaultExtent = 1.6f;
+        private const float GridCellSize = 2.0f;
+
         private readonly Effect _modelEffect;
         private readonly Effect _displayEffect;
         private readonly List<GltfActor> _actors = new List<GltfActor>();
+        private readonly Dictionary<GltfActor, Vector3> _fitOffsets = new Dictionary<GltfActor, Vector3>();
+        private readonly GraphicsDeviceManager _graphics;
         private MouseState _previousMouse;
         private bool _mousePrimed;
         private bool _framePending;
+        private bool _applyingClientSize;
+        private bool _multiActorView;
         private bool _disposed;
 
         public GraphicsDevice GraphicsDevice { get; }
@@ -34,17 +42,62 @@ namespace MonoGame.Motils.Gltf.Runtime
         public bool UseBasicDefaults { get; }
         public bool EnableMouseInput { get; }
         public bool EnableDragDrop { get; }
+        public bool EnableAutoResize => _graphics != null && Window != null;
+
+        /// <summary>
+        /// Multi-actor view, on by default. This is the normal mode for a game: every model
+        /// you load stays in the scene, and basic defaults arrange the models in a grid.
+        /// Set it to false when the app should act like a web viewer: each new model
+        /// replaces the previous one, so only the newest model is shown.
+        /// </summary>
+        public bool MultiActorView
+        {
+            get => _multiActorView;
+            set
+            {
+                if (_multiActorView == value) return;
+                _multiActorView = value;
+                if (value) return;
+
+                GltfActor keep = CurrentActor ?? (_actors.Count > 0 ? _actors[_actors.Count - 1] : null);
+                RemoveOtherActors(keep);
+                if (UseBasicDefaults) ArrangeGrid();
+                _framePending = true;
+            }
+        }
+
         public IReadOnlyList<GltfActor> Actors => _actors;
         public GltfActor CurrentActor { get; private set; }
         public event Action<GltfActor> ActorChanged;
 
-        // Basic defaults on: built-in environment, reference look and a framed orbit camera.
-        // Mouse camera input and drag and drop are opt-in: pass enableMouseInput: true and/or
-        // enableDragDrop: true (a window is required for both). The package never reads the
-        // keyboard.
+        /// <summary>
+        /// Creates the runtime with the effects embedded in this assembly, the environment
+        /// map, the reference look and a framed orbit camera.
+        /// </summary>
+        /// <param name="device">Graphics device of the game.</param>
+        /// <param name="window">Game window. Needed for mouse input, drag and drop and auto resize.</param>
+        /// <param name="useBasicDefaults">
+        /// True applies the reference look, environment, camera and automatic model placement.
+        /// Basic defaults fit each loaded or dropped model to a 1.6 unit extent, center it,
+        /// arrange several models in a grid and start its first animation.
+        /// </param>
+        /// <param name="enableMouseInput">True makes <c>Update</c> orbit with a left-drag and zoom with the wheel.</param>
+        /// <param name="enableDragDrop">True lets dropped .glb files load as new actors.</param>
+        /// <param name="environmentPath">Optional path to your own panorama image.</param>
+        /// <param name="graphics">
+        /// Optional GraphicsDeviceManager. Pass yours (the <c>_graphics</c> field) and the
+        /// runtime keeps the back buffer at the window size when the window is resized.
+        /// </param>
+        /// <param name="multiActorView">
+        /// Multi-actor view, on by default. This is the normal mode for a game: every loaded
+        /// model stays in the scene and basic defaults arrange the models in a grid. Set it
+        /// to false to act like a web viewer: each new model replaces the previous one, so
+        /// only the newest model is shown. Also available as the <see cref="MultiActorView"/>
+        /// property.
+        /// </param>
         public static GltfRuntime DefaultInitialization(GraphicsDevice device, GameWindow window = null,
             bool useBasicDefaults = true, bool enableMouseInput = false, bool enableDragDrop = false,
-            string environmentPath = null)
+            string environmentPath = null, GraphicsDeviceManager graphics = null, bool multiActorView = true)
         {
             if (device == null) throw new ArgumentNullException(nameof(device));
 
@@ -91,8 +144,8 @@ namespace MonoGame.Motils.Gltf.Runtime
                     renderer.EnableDefaultLight = true;
                 }
 
-                return new GltfRuntime(device, window, modelEffect, displayEffect, renderer,
-                    environment, useBasicDefaults, enableMouseInput, enableDragDrop);
+                return new GltfRuntime(device, window, graphics, modelEffect, displayEffect, renderer,
+                    environment, useBasicDefaults, enableMouseInput, enableDragDrop, multiActorView);
             }
             catch
             {
@@ -104,12 +157,13 @@ namespace MonoGame.Motils.Gltf.Runtime
             }
         }
 
-        private GltfRuntime(GraphicsDevice device, GameWindow window, Effect modelEffect,
-            Effect displayEffect, GltfRenderer renderer, Texture2D environment,
-            bool useBasicDefaults, bool enableMouseInput, bool enableDragDrop)
+        private GltfRuntime(GraphicsDevice device, GameWindow window, GraphicsDeviceManager graphics,
+            Effect modelEffect, Effect displayEffect, GltfRenderer renderer, Texture2D environment,
+            bool useBasicDefaults, bool enableMouseInput, bool enableDragDrop, bool multiActorView)
         {
             GraphicsDevice = device;
             Window = window;
+            _graphics = graphics;
             _modelEffect = modelEffect;
             _displayEffect = displayEffect;
             Renderer = renderer;
@@ -117,37 +171,58 @@ namespace MonoGame.Motils.Gltf.Runtime
             UseBasicDefaults = useBasicDefaults;
             EnableMouseInput = enableMouseInput && window != null;
             EnableDragDrop = enableDragDrop && window != null;
+            _multiActorView = multiActorView;
             Camera = new GltfDefaultCamera { EnableInput = EnableMouseInput };
 
             Loader = new GLTFLoader(device, modelEffect) { Runtime = this };
 
             if (EnableDragDrop) Window.FileDrop += OnFileDrop;
+            if (EnableAutoResize) Window.ClientSizeChanged += OnClientSizeChanged;
         }
 
-        // Loads a model, adds it to Actors and makes it the current actor. Earlier actors
-        // stay in Actors and are drawn too. Place each actor with Position, Scale and
-        // Orientation. Call Animate(true) to start its first animation.
+        // Loads a model, adds it to Actors and makes it the current actor. With basic
+        // defaults the model is fitted to 1.6 units, centered, placed in the grid and its
+        // first animation starts. With MultiActorView false the previous actors are removed
+        // first, so only the newest model is shown.
         public GltfActor Load(string filePath)
         {
             return Add(Loader.Load(filePath));
         }
 
-        // Adds an actor already loaded from this runtime's Loader. The actor is placed at
-        // its current Position, Scale and Orientation and becomes the current actor.
+        // Adds an actor already loaded from this runtime's Loader. Without basic defaults
+        // the actor keeps its current Position, Scale and Orientation. With basic defaults
+        // the runtime fits and places it like Load. The actor becomes the current actor.
         public GltfActor Add(GltfActor actor)
         {
             if (actor == null) throw new ArgumentNullException(nameof(actor));
+
+            if (!MultiActorView) RemoveOtherActors(actor);
+
             if (!_actors.Contains(actor)) _actors.Add(actor);
             SetCurrentActor(actor);
+
+            if (UseBasicDefaults)
+            {
+                FitActor(actor);
+                ArrangeGrid();
+                if (actor.HasAnimations)
+                {
+                    if (actor.AnimationIndex < 0) actor.SelectAnimation(0);
+                    actor.Animate(true);
+                }
+            }
+
             _framePending = true;
             return actor;
         }
 
-        // Disposes and removes one actor from Actors.
+        // Disposes and removes one actor from Actors. With basic defaults the remaining
+        // actors move to fill the grid.
         public bool Remove(GltfActor actor)
         {
             if (actor == null || !_actors.Remove(actor)) return false;
 
+            _fitOffsets.Remove(actor);
             if (ReferenceEquals(CurrentActor, actor))
             {
                 CurrentActor = _actors.Count > 0 ? _actors[_actors.Count - 1] : null;
@@ -155,8 +230,59 @@ namespace MonoGame.Motils.Gltf.Runtime
             }
 
             actor.Dispose();
+            if (UseBasicDefaults) ArrangeGrid();
             _framePending = true;
             return true;
+        }
+
+        // Fits it to a 1.6 unit extent, centers it at the origin and stores the fit offset.
+        // Basic defaults call this for each loaded model, then start its first animation.
+        // Public so apps can reuse the same fit for their own actors.
+        public void FitActor(GltfActor actor)
+        {
+            if (actor == null || actor.Model == null) return;
+
+            ModelBounds.Result bounds = ModelBounds.Compute(actor.Model);
+            Vector3 size = bounds.Box.Max - bounds.Box.Min;
+            float maxExtent = Math.Max(size.X, Math.Max(size.Y, size.Z));
+            float scale = maxExtent > 1e-6f ? DefaultExtent / maxExtent : 1f;
+            Vector3 center = (bounds.Box.Min + bounds.Box.Max) * 0.5f;
+
+            actor.Scale(scale);
+            actor.Orientation(Matrix.Identity);
+            Vector3 offset = -center * scale;
+            _fitOffsets[actor] = offset;
+            actor.Position(offset);
+        }
+
+        // Places all actors in a centered grid on the ground plane, one model per cell, and
+        // frames the camera on the grid at the next draw. Basic defaults call this after
+        // each add or remove. Public so apps can reflow the grid themselves.
+        public void ArrangeGrid()
+        {
+            int count = _actors.Count;
+            if (count == 0) return;
+
+            int columns = (int)MathF.Ceiling(MathF.Sqrt(count));
+            int rows = (int)MathF.Ceiling(count / (float)columns);
+
+            for (int i = 0; i < count; i++)
+            {
+                GltfActor actor = _actors[i];
+                if (!_fitOffsets.TryGetValue(actor, out Vector3 offset))
+                {
+                    FitActor(actor);
+                    offset = _fitOffsets[actor];
+                }
+
+                int column = i % columns;
+                int row = i / columns;
+                float x = (column - (columns - 1) * 0.5f) * GridCellSize;
+                float z = (row - (rows - 1) * 0.5f) * GridCellSize;
+                actor.Position(offset + new Vector3(x, 0f, z));
+            }
+
+            _framePending = true;
         }
 
         // Frames the camera on one actor's current placement, or on all actors when actor
@@ -264,8 +390,52 @@ namespace MonoGame.Motils.Gltf.Runtime
             ActorChanged?.Invoke(actor);
         }
 
+        private void RemoveOtherActors(GltfActor keep)
+        {
+            for (int i = _actors.Count - 1; i >= 0; i--)
+            {
+                GltfActor actor = _actors[i];
+                if (ReferenceEquals(actor, keep)) continue;
+
+                _actors.RemoveAt(i);
+                _fitOffsets.Remove(actor);
+                actor.Dispose();
+            }
+        }
+
+        private void OnClientSizeChanged(object sender, EventArgs e)
+        {
+            ResizeToWindow();
+        }
+
+        // Keeps the back buffer at the window size so models do not stretch. Basic setup
+        // calls this from Window.ClientSizeChanged when DefaultInitialization gets a
+        // GraphicsDeviceManager. Public so apps can call it after their own resize.
+        public void ResizeToWindow()
+        {
+            if (_disposed || Window == null || _graphics == null || _applyingClientSize) return;
+
+            int width = Math.Max(320, Window.ClientBounds.Width);
+            int height = Math.Max(240, Window.ClientBounds.Height);
+            if (width == _graphics.PreferredBackBufferWidth &&
+                height == _graphics.PreferredBackBufferHeight) return;
+
+            _applyingClientSize = true;
+            try
+            {
+                _graphics.PreferredBackBufferWidth = width;
+                _graphics.PreferredBackBufferHeight = height;
+                _graphics.ApplyChanges();
+            }
+            finally
+            {
+                _applyingClientSize = false;
+            }
+        }
+
         // Each dropped file adds a new actor. Dropping one file several times or several
         // files at once gives several actors placed with Position, Scale and Orientation.
+        // With MultiActorView false each drop replaces the previous model.
         private void OnFileDrop(object sender, FileDropEventArgs e)
         {
             if (e.Files == null) return;
@@ -310,13 +480,18 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (_disposed) return;
             _disposed = true;
 
-            if (Window != null && EnableDragDrop) Window.FileDrop -= OnFileDrop;
+            if (Window != null)
+            {
+                if (EnableDragDrop) Window.FileDrop -= OnFileDrop;
+                if (EnableAutoResize) Window.ClientSizeChanged -= OnClientSizeChanged;
+            }
 
             GltfActor current = CurrentActor;
             CurrentActor = null;
             foreach (GltfActor actor in _actors) actor.Dispose();
             if (current != null && !_actors.Contains(current)) current.Dispose();
             _actors.Clear();
+            _fitOffsets.Clear();
 
             Renderer?.Dispose();
             Environment?.Dispose();
