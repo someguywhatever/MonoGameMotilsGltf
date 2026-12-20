@@ -53,7 +53,7 @@ public class ShaderSourceGame : Game
         _renderer.EnableDefaultLight = true;
 
         var loader = new GLTFLoader(GraphicsDevice, modelEffect);
-        _model = loader.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "model.glb"));
+        _model = loader.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
         _model.Position(0f, 0f, 0f).Orientation(Matrix.Identity).Scale(1f);
         if (_model.HasAnimations)
         {

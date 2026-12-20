@@ -19,9 +19,9 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
 
         private static readonly string[] DefaultSampleNames =
         {
+            "ShowcaseDemo03.glb",
             "ShowcaseDemo.glb",
             "ShowcaseDemo02.glb",
-            "ShowcaseDemo03.glb",
             "SkinnedMetalRoughTest.glb",
             "GlassOrderTest.glb",
             "SyntheticFoldTest.glb",

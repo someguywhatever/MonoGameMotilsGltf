@@ -13,15 +13,11 @@ namespace MonoGame.Motils.Gltf.Demo.MinimalVulkan
     public class MinimalGame : Game
     {
         private readonly GraphicsDeviceManager _graphics;
-        private string _modelPath;
         private GltfRuntime _runtime;
         private GltfActor _model;
-        private GltfActor _secondModel;
-        
 
         public MinimalGame(string[] args)
         {
-
             _graphics = new GraphicsDeviceManager(this)
             {
                 GraphicsProfile = GraphicsProfile.HiDef,
@@ -40,25 +36,18 @@ namespace MonoGame.Motils.Gltf.Demo.MinimalVulkan
             _runtime = GltfRuntime.DefaultInitialization(GraphicsDevice, Window,
                 useBasicDefaults: true, enableMouseInput: true, enableDragDrop: true);
 
-            _modelPath = Path.Combine(AppContext.BaseDirectory, "SampleModels", "SkinnedMetalRoughTest.glb");
-
-            // Load, place and play. Each Load keeps a new actor and runtime.Draw draws all
-            // actors together. The default camera frames all actors on first draw.
-            _model = _runtime.Load(_modelPath);
-            
-            _model.Position(-1f, 0f, 0f);
+            // The showcase model ships as the default example. Each Load keeps a new actor
+            // and runtime.Draw draws all actors together. The default camera frames them.
+            _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory,
+                "SampleModels", "ShowcaseDemo03.glb"));
+            _model.Position(0f, 0f, 0f);
             _model.Orientation(Matrix.Identity);
             _model.Scale(1f);
-            _model.SelectAnimation(0);
-            _model.Animate(true);
-
-            // A second actor from the same model: place it, turn it and resize it.
-            _secondModel = _runtime.Load(_modelPath);
-            _secondModel.Position(1f, 0f, 0f);
-            _secondModel.Rotation(0.6f, 0f, 0f);
-            _secondModel.Scale(0.7f);
-            _secondModel.SelectAnimation(0);
-            _secondModel.Animate(true);
+            if (_model.HasAnimations)
+            {
+                _model.SelectAnimation(0);
+                _model.Animate(true);
+            }
 
             Window.Title = "MonoGame.Motils.Gltf.Demo.MinimalVulkan - drop .glb files here";
         }
@@ -73,7 +62,6 @@ namespace MonoGame.Motils.Gltf.Demo.MinimalVulkan
         protected override void Draw(GameTime gameTime)
         {
             _runtime.Draw(); // all actors with the default camera
-
             base.Draw(gameTime);
         }
 

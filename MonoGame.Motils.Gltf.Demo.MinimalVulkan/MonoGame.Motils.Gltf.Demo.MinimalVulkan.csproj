@@ -8,7 +8,8 @@
     <MonoGamePlatform>DesktopVK</MonoGamePlatform>
   </PropertyGroup>
   <ItemGroup>
-    <None Update="SampleModels\**\*.glb" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Repo demo: reuses the showcase model from the Vulkan demo. -->
+    <None Include="..\MonoGame.Motils.Gltf.Demo.Vulkan\SampleModels\ShowcaseDemo03.glb" Link="SampleModels\ShowcaseDemo03.glb" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MonoGame.Framework.Native" Version="3.8.5.1" />

@@ -56,6 +56,74 @@ from code. They include `ReferenceDemo.glb` (PBR material reference), `ShowcaseD
 [ModelLab README](MonoGame.Motils.Gltf.ModelLab/README.md) for the generator list and how
 to add a model.
 
+## Minimal example
+
+Add `MonoGame.Motils.Gltf.Runtime` and the MonoGame packages for your backend (see the
+[Runtime README](MonoGame.Motils.Gltf.Runtime/README.md)), then add this `Game1.cs`. The
+package copies `ShowcaseDemo03.glb` next to your app, so you need no content pipeline and
+no model item.
+
+```csharp
+using System.IO;
+using MonoGame.Motils.Gltf.Runtime;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+
+public class Game1 : Game
+{
+    private readonly GraphicsDeviceManager _graphics;
+    private GltfRuntime _runtime;
+    private GltfActor _model;
+
+    public Game1()
+    {
+        _graphics = new GraphicsDeviceManager(this)
+        {
+            GraphicsProfile = GraphicsProfile.HiDef,
+            PreferredDepthStencilFormat = DepthFormat.Depth16,
+            PreferredBackBufferWidth = 1280,
+            PreferredBackBufferHeight = 720
+        };
+        IsMouseVisible = true;
+    }
+
+    protected override void LoadContent()
+    {
+        // Effects, renderer, environment map and camera. Drag orbits, wheel zooms.
+        _runtime = GltfRuntime.DefaultInitialization(GraphicsDevice, Window,
+            enableMouseInput: true, enableDragDrop: true);
+
+        _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
+        if (_model.HasAnimations)
+        {
+            _model.SelectAnimation(0);
+            _model.Animate(true);
+        }
+    }
+
+    protected override void Update(GameTime gameTime)
+    {
+        _runtime.Update(gameTime);
+        foreach (GltfActor actor in _runtime.Actors) actor.Update(gameTime);
+        base.Update(gameTime);
+    }
+
+    protected override void Draw(GameTime gameTime)
+    {
+        _runtime.Draw();
+        base.Draw(gameTime);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _runtime?.Dispose();
+        base.Dispose(disposing);
+    }
+}
+```
+
+Start it with `using var game = new Game1(); game.Run();`.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

@@ -33,7 +33,7 @@ public class MyGame : Game
             enableMouseInput: true, enableDragDrop: true);
 
         // Each Load adds an actor. Draw() draws all actors together with the default camera.
-        _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "model.glb"));
+        _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
         _model.Position(0f, 0f, 0f);
         _model.Orientation(Matrix.Identity);
         _model.Scale(1f);

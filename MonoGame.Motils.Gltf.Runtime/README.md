@@ -63,19 +63,21 @@ The Runtime package includes one example model, `ShowcaseDemo03.glb`. NuGet link
 your project as `SampleModels/ShowcaseDemo03.glb` and copies it next to the built app, so
 it needs no project file edit. It is the only model in the package.
 
-To use your own model, put a `.glb` file at `SampleModels/model.glb` in the project
+The `MyGame.cs` example below loads `SampleModels/ShowcaseDemo03.glb`, so the first app
+runs with no extra setup.
+
+To use your own model, put a `.glb` file at `SampleModels/myModel.glb` in the project
 folder and copy it next to the built app. Add this item to the project file:
 
 ```xml
   <ItemGroup>
-    <None Include="SampleModels/model.glb" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="SampleModels/myModel.glb" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 ```
 
 `Load` takes any file path the running app can open. `AppContext.BaseDirectory` is the
-folder of the built app, where the project file copies the model. The `MyGame.cs` example
-loads `SampleModels/model.glb`; change that name to `ShowcaseDemo03.glb` to load the
-example model instead.
+folder of the built app, where the project file copies the model. Change the file name in
+the `Load` call to load your model.
 
 ### 3. Program.cs
 
@@ -120,7 +122,7 @@ public class MyGame : Game
             enableMouseInput: true, enableDragDrop: true);
 
         // Each Load adds an actor. Draw() draws all actors together with the default camera.
-        _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "model.glb"));
+        _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
         _model.Position(0f, 0f, 0f);
         _model.Orientation(Matrix.Identity);
         _model.Scale(1f);
@@ -259,13 +261,13 @@ Default behavior:
    renderer.EnableDefaultLight = true;
 
    var loader = new GLTFLoader(GraphicsDevice, modelEffect);
-   GltfActor model = loader.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "model.glb"));
+   GltfActor model = loader.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
    model.Position(0f, 0f, 0f).Orientation(Matrix.Identity).Scale(1f);
    ```
 
-   `SampleModels/model.glb` is the same model file next to the app as in the quick
-   start. Draw with `renderer.Draw(actors, view, projection, cameraPosition)` and read
-   the final frame from `renderer.FrameTarget`.
+   `SampleModels/ShowcaseDemo03.glb` is the same model file next to the app as in the
+   quick start. Draw with `renderer.Draw(actors, view, projection, cameraPosition)` and
+   read the final frame from `renderer.FrameTarget`.
 
 ## Package contents
 
