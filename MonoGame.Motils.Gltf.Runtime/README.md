@@ -28,7 +28,8 @@ bring a MonoGame framework package, because each backend uses its own
 `MonoGame.Motils.Gltf.Runtime.dll` for the active backend. With basic defaults it also
 loads the embedded default environment image, sets the reference look and makes a framed
 orbit camera. Mouse input and drag and drop are opt-in, and the package adds no keyboard
-handling. Do not add a Content folder, a `.mgcb` file or shader copies for this route.
+handling. No need to add a Content folder, a `.mgcb` file or shader copies for this route.
+This is just out of the box a viewer drag and drop can be enabled for viewing .glb files.
 
 ### 1. Project file
 
