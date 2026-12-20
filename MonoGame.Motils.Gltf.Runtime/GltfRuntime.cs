@@ -23,10 +23,13 @@ namespace MonoGame.Motils.Gltf.Runtime
         private readonly Effect _displayEffect;
         private readonly List<GltfActor> _actors = new List<GltfActor>();
         private readonly Dictionary<GltfActor, Vector3> _fitOffsets = new Dictionary<GltfActor, Vector3>();
+        private readonly Dictionary<GltfActor, (int Column, int Row)> _gridCells =
+            new Dictionary<GltfActor, (int Column, int Row)>();
         private readonly GraphicsDeviceManager _graphics;
         private MouseState _previousMouse;
         private bool _mousePrimed;
         private bool _framePending;
+        private bool _cameraFramed;
         private bool _applyingClientSize;
         private bool _multiActorView;
         private bool _disposed;
@@ -217,12 +220,13 @@ namespace MonoGame.Motils.Gltf.Runtime
         }
 
         // Disposes and removes one actor from Actors. With basic defaults the remaining
-        // actors move to fill the grid.
+        // actors keep their grid cells and the freed cell becomes free for the next actor.
         public bool Remove(GltfActor actor)
         {
             if (actor == null || !_actors.Remove(actor)) return false;
 
             _fitOffsets.Remove(actor);
+            _gridCells.Remove(actor);
             if (ReferenceEquals(CurrentActor, actor))
             {
                 CurrentActor = _actors.Count > 0 ? _actors[_actors.Count - 1] : null;
@@ -255,17 +259,26 @@ namespace MonoGame.Motils.Gltf.Runtime
             actor.Position(offset);
         }
 
-        // Places all actors in a centered grid on the ground plane, one model per cell, and
-        // frames the camera on the grid at the next draw. Basic defaults call this after
-        // each add or remove. Public so apps can reflow the grid themselves.
+        // Places each actor in a grid cell on the ground plane, one model per cell. The grid
+        // grows outward from the origin: actors keep their cell and only new actors take a
+        // free cell. Basic defaults call this after each add or remove. Public so apps can
+        // place actors they added or moved themselves.
         public void ArrangeGrid()
         {
             int count = _actors.Count;
-            if (count == 0) return;
+            if (count == 0)
+            {
+                _gridCells.Clear();
+                return;
+            }
 
-            int columns = (int)MathF.Ceiling(MathF.Sqrt(count));
-            int rows = (int)MathF.Ceiling(count / (float)columns);
+            HashSet<(int Column, int Row)> used = new HashSet<(int Column, int Row)>();
+            foreach (KeyValuePair<GltfActor, (int Column, int Row)> entry in _gridCells)
+            {
+                if (_actors.Contains(entry.Key)) used.Add(entry.Value);
+            }
 
+            int nextCell = 0;
             for (int i = 0; i < count; i++)
             {
                 GltfActor actor = _actors[i];
@@ -275,19 +288,77 @@ namespace MonoGame.Motils.Gltf.Runtime
                     offset = _fitOffsets[actor];
                 }
 
-                int column = i % columns;
-                int row = i / columns;
-                float x = (column - (columns - 1) * 0.5f) * GridCellSize;
-                float z = (row - (rows - 1) * 0.5f) * GridCellSize;
+                if (!_gridCells.TryGetValue(actor, out (int Column, int Row) cell))
+                {
+                    do
+                    {
+                        cell = GridCellAt(nextCell++);
+                    }
+                    while (used.Contains(cell));
+                    _gridCells[actor] = cell;
+                    used.Add(cell);
+                }
+
+                float x = cell.Column * GridCellSize;
+                float z = cell.Row * GridCellSize;
                 actor.Position(offset + new Vector3(x, 0f, z));
+            }
+
+            // Drop cells of actors that are no longer in the list.
+            List<GltfActor> stale = null;
+            foreach (GltfActor actor in _gridCells.Keys)
+            {
+                if (_actors.Contains(actor)) continue;
+                stale ??= new List<GltfActor>();
+                stale.Add(actor);
+            }
+            if (stale != null)
+            {
+                foreach (GltfActor actor in stale) _gridCells.Remove(actor);
             }
 
             _framePending = true;
         }
 
+        // Cell of one grid index. Indices walk a square spiral from the origin, so cell 0 is
+        // the origin and later cells only fill free ground around the existing ones.
+        private static (int Column, int Row) GridCellAt(int index)
+        {
+            int column = 0;
+            int row = 0;
+            int stepX = 1;
+            int stepZ = 0;
+            int segmentLength = 1;
+            int segmentPassed = 0;
+            int segmentCount = 0;
+
+            for (int i = 0; i < index; i++)
+            {
+                column += stepX;
+                row += stepZ;
+                segmentPassed++;
+                if (segmentPassed < segmentLength) continue;
+
+                segmentPassed = 0;
+                segmentCount++;
+                if (segmentCount % 2 == 0) segmentLength++;
+                int nextX = -stepZ;
+                int nextZ = stepX;
+                stepX = nextX;
+                stepZ = nextZ;
+            }
+
+            return (column, row);
+        }
+
         // Frames the camera on one actor's current placement, or on all actors when actor
         // is null. Called automatically on the first draw after Load or a dropped file.
         public void FrameCamera(GltfActor actor = null)
+        {
+            FrameCamera(actor, false);
+        }
+
+        private void FrameCamera(GltfActor actor, bool keepOrbit)
         {
             if (actor == null && _actors.Count == 0) actor = CurrentActor;
             if (actor?.Model == null && _actors.Count == 0) return;
@@ -298,7 +369,15 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (box.Min.X > box.Max.X) return;
 
             float radius = Vector3.Distance(box.Min, box.Max) * 0.5f;
+            float yaw = Camera.Yaw;
+            float pitch = Camera.Pitch;
             Camera.Frame(box, radius, GraphicsDevice.Viewport.AspectRatio);
+            if (keepOrbit && _cameraFramed)
+            {
+                Camera.Yaw = yaw;
+                Camera.Pitch = pitch;
+            }
+            _cameraFramed = true;
         }
 
         private BoundingBox ComputeActorsBounds()
@@ -356,7 +435,7 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             if (_framePending)
             {
-                FrameCamera();
+                FrameCamera(null, true);
                 _framePending = false;
             }
 
@@ -372,7 +451,7 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             if (_framePending)
             {
-                FrameCamera(actor);
+                FrameCamera(actor, true);
                 _framePending = false;
             }
 
@@ -401,6 +480,9 @@ namespace MonoGame.Motils.Gltf.Runtime
                 _fitOffsets.Remove(actor);
                 actor.Dispose();
             }
+
+            // In single-actor view the remaining actor starts again at the origin.
+            _gridCells.Clear();
         }
 
         private void OnClientSizeChanged(object sender, EventArgs e)
@@ -492,6 +574,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (current != null && !_actors.Contains(current)) current.Dispose();
             _actors.Clear();
             _fitOffsets.Clear();
+            _gridCells.Clear();
 
             Renderer?.Dispose();
             Environment?.Dispose();

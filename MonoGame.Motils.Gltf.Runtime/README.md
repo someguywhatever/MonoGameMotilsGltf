@@ -195,7 +195,8 @@ Default behavior:
   leave mouse input off and set yaw, pitch, distance and target on `runtime.Camera`.
   The package reads no keys.
 - With basic defaults, each loaded or dropped model is fitted to a 1.6 unit extent,
-  centered and placed in a grid. `runtime.MultiActorView` is on by default: all models
+  centered and placed in a grid that grows outward as models are added. Existing models
+  keep their cell. `runtime.MultiActorView` is on by default: all models
   stay in the scene. Set it to `false` (or pass `multiActorView: false`) to act like a
   web viewer: each new model removes the previous one, so only the newest model is shown.
 - Dropped `.glb` files (when drag and drop is on) add actors and start their first

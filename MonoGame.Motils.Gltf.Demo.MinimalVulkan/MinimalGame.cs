@@ -38,6 +38,10 @@ namespace MonoGame.Motils.Gltf.Demo.MinimalVulkan
                 useBasicDefaults: true, enableMouseInput: true, enableDragDrop: true,
                 graphics: _graphics, multiActorView: false);
 
+            _runtime.Renderer.EnableBloom = false;
+            _runtime.Renderer.EnableDirectionalLights = true;
+            _runtime.Renderer.EnableShadows = true;
+
             // The showcase model ships as the default example. Each Load adds an actor;
             // runtime.Draw draws all actors together and the camera frames them.
             _runtime.Load(Path.Combine(AppContext.BaseDirectory,
