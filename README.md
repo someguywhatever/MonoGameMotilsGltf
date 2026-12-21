@@ -125,6 +125,8 @@ public class Game1 : Game
             enableMouseInput: true, enableDragDrop: true,
             graphics: _graphics, multiActorView: true);
 
+        _runtime.Renderer.EnableBloom = false;
+
         _model = _runtime.Load(Path.Combine(AppContext.BaseDirectory, "SampleModels", "ShowcaseDemo03.glb"));
     }
 
