@@ -14,13 +14,13 @@ Foundation.
 
 ## Install
 
-Package page: [`Motils.MonoGame.Gltf.Runtime` 1.1.0 on nuget.org](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime).
+Package page: [`Motils.MonoGame.Gltf.Runtime` 1.1.1 on nuget.org](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime).
 
 ```sh
-dotnet add package Motils.MonoGame.Gltf.Runtime --version 1.1.0
+dotnet add package Motils.MonoGame.Gltf.Runtime --version 1.1.1
 ```
 
-This also installs [`Motils.MonoGame.Gltf.Core`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Core) 1.1.0, because Runtime depends on it. Then add the MonoGame packages for your backend from the table below.
+This also installs [`Motils.MonoGame.Gltf.Core`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Core) 1.1.1, because Runtime depends on it. Then add the MonoGame packages for your backend from the table below.
 
 ## Package references
 
@@ -51,7 +51,7 @@ enabled for viewing .glb files.
 
 ### 1. Project file
 
-Create a .NET 9 project and add `Motils.MonoGame.Gltf.Runtime` 1.1.0 and the MonoGame
+Create a .NET 9 project and add `Motils.MonoGame.Gltf.Runtime` 1.1.1 and the MonoGame
 packages for your backend from the table above. Example for Vulkan:
 
 ```xml
@@ -66,7 +66,7 @@ packages for your backend from the table above. Example for Vulkan:
     <PackageReference Include="MonoGame.Runtime.Windows.Vulkan" Version="3.8.5.1" />
     <PackageReference Include="MonoGame.Runtime.Mac.Vulkan" Version="3.8.5.1" />
     <PackageReference Include="MonoGame.Runtime.Linux.Vulkan" Version="3.8.5.1" />
-    <PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.1.0" />
+    <PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.1.1" />
   </ItemGroup>
 </Project>
 ```
