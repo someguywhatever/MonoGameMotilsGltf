@@ -3,7 +3,12 @@
 A glTF / GLB loader and model renderer for MonoGame. It targets .NET 9 and MonoGame
 3.8.5.1, and supports Vulkan, DirectX 12 and OpenGL.
 
-This project is not affiliated with the MonoGame Foundation.
+Scroll down to the bottom to see a minimal game1 file.
+Once you have a running window provided you have drag and drop enabled.
+You can drop GLB's into the window to view them in monogame similar to other viewers.
+In this case however you have access programmatically to the GLB itself and actors of them.
+You can bypass the Runtime and retrieve the loaded model data from the core itself if desired.
+
 
 ## Packages
 
@@ -19,10 +24,7 @@ the only model in the package. Start with the
 the two shader routes, and with [SHADERS.md](MonoGame.Motils.Gltf.Runtime/SHADERS.md) for
 shader techniques, parameters and backend limits.
 
-Once you have a running window if you have drag and drop enabled.
-You can drop GLB's into the running window to view them in monogame similar to other viewers.
-In this case however you have access programmatically to the GLB itself and actors of them.
-You can bypass the Runtime and retrieve the loaded model data from the core itself if desired.
+
 
 ## Install
 
@@ -153,6 +155,10 @@ public class Game1 : Game
 ```
 
 Start it with `using var game = new Game1(); game.Run();`.
+
+
+_____________________________________________________________
+This project is not affiliated with the MonoGame Foundation.
 
 ## License
 
