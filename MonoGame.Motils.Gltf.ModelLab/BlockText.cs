@@ -9,30 +9,50 @@ namespace MonoGame.Motils.Gltf.ModelLab
     public static class BlockText
     {
         public static MeshData Build(string text, float centerX, float baseY, float scale,
-            float z, float depth, float stroke)
+            float z, float depth, float stroke, float gap = 1.2f,
+            (char Left, char Right, float Adjustment)[] kerning = null)
         {
-            float gap = 1.2f;
-            float pen = 0f;
-            foreach (char c in text) pen += Advance(c);
+            float pen = Measure(text, gap, kerning);
             float startX = centerX - (pen - gap) * scale * 0.5f;
 
             var parts = new List<MeshData>();
             pen = 0f;
-            foreach (char c in text)
+            for (int i = 0; i < text.Length; i++)
             {
+                char c = text[i];
+                if (i > 0) pen += Kern(text[i - 1], c, kerning);
                 foreach (var s in Strokes(c))
                 {
                     var a = new Vector2(startX + (pen + s.X0) * scale, baseY + s.Y0 * scale);
                     var e = new Vector2(startX + (pen + s.X1) * scale, baseY + s.Y1 * scale);
                     parts.Add(MeshShapes.Bar(a, e, stroke * scale, depth, z));
                 }
-                pen += Advance(c);
+                pen += Advance(c, gap);
             }
 
             return MeshShapes.Merge(parts.ToArray());
         }
 
-        private static float Advance(char c) => c == ' ' ? 2.6f : 5.2f;
+        private static float Measure(string text, float gap, (char Left, char Right, float Adjustment)[] kerning)
+        {
+            float pen = 0f;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (i > 0) pen += Kern(text[i - 1], text[i], kerning);
+                pen += Advance(text[i], gap);
+            }
+            return pen;
+        }
+
+        private static float Kern(char left, char right, (char Left, char Right, float Adjustment)[] kerning)
+        {
+            if (kerning == null) return 0f;
+            foreach (var pair in kerning)
+                if (pair.Left == left && pair.Right == right) return pair.Adjustment;
+            return 0f;
+        }
+
+        private static float Advance(char c, float gap) => c == ' ' ? 2.6f : 4f + gap;
 
         private static (float X0, float Y0, float X1, float Y1)[] Strokes(char c)
         {

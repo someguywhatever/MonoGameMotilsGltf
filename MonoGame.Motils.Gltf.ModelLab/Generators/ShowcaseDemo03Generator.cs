@@ -26,6 +26,12 @@ namespace MonoGame.Motils.Gltf.ModelLab.Generators
         private const float LabelZ = 1.10f;
         private const float LabelDepth = 0.36f;
         private const float LabelStroke = 0.90f;
+        private const float LabelGap = 1.4f;
+        private static readonly (char Left, char Right, float Adjustment)[] LabelKerning =
+        {
+            ('G', 'L', 0.5f),
+            ('L', 'T', -0.3f)
+        };
 
         private const float StageTop = 0.30f;
         private const float StageWidth = 11.4f;
@@ -365,7 +371,8 @@ namespace MonoGame.Motils.Gltf.ModelLab.Generators
                 m.Extensions.KhrMaterialsEmissiveStrength = b.UseExtension("KHR_materials_emissive_strength", new { emissiveStrength = 0.18f });
             });
             int labelMesh = b.AddMesh("Label_GLTFFormonogame", labelGlass,
-                BlockText.Build(Label, 0f, LabelBaseY, LabelScale, LabelZ, LabelDepth, LabelStroke));
+                BlockText.Build(Label, 0f, LabelBaseY, LabelScale, LabelZ, LabelDepth, LabelStroke,
+                    LabelGap, LabelKerning));
             b.AddFixedNode("Label_GLTFFormonogame", labelMesh);
 
             // --- glass morphing star with an aqua crystal heart ---
