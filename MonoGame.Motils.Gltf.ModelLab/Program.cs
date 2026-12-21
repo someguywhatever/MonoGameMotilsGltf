@@ -13,6 +13,8 @@ namespace MonoGame.Motils.Gltf.ModelLab
         private static readonly (string Name, Func<GlbModelBuilder> Build)[] Generators =
         {
             ("ReferenceDemo", ReferenceDemoGenerator.Build),
+            ("GlassPaneTest", GlassPaneTestGenerator.Build),
+            ("CrystalCurtainTest", CrystalCurtainTestGenerator.Build),
             ("ShowcaseDemo", ShowcaseDemoGenerator.Build),
             ("ShowcaseDemo02", ShowcaseDemo02Generator.Build),
             ("ShowcaseDemo03", ShowcaseDemo03Generator.Build)

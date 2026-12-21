@@ -135,7 +135,15 @@ float3 PrefilterBloom(float3 radiance)
 {
     float luminance = dot(radiance, float3(0.2126f, 0.7152f, 0.0722f));
     float excess = max(luminance - BloomThreshold, 0.0f);
-    return radiance * (excess / max(luminance, 1e-5f));
+    float3 color = radiance * (excess / max(luminance, 1e-5f));
+
+    // A mirror or glass highlight can be thousands of times display white. The coarse
+    // bloom levels average blocks of scene pixels, so an unlimited highlight makes a
+    // whole coarse texel clip to white and the halo looks like a square. Cap the peak
+    // and scale the colour as a whole, so the halo keeps its hue and a round shape.
+    const float peakCap = 8.0f;
+    float peak = max(color.r, max(color.g, color.b));
+    return color * min(1.0f, peakCap / max(peak, 1e-5f));
 }
 
 // The first level: scene texels that are light above the threshold, at half resolution.

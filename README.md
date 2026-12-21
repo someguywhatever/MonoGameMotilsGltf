@@ -51,7 +51,8 @@ lists them for Vulkan, DirectX 12 and OpenGL.
 | `MonoGame.Motils.Gltf.Runtime/` | Renderer, runtime loader, embedded shaders and default environment |
 | `MonoGame.Motils.Gltf.ModelLab/` | Workbench that generates the sample models from code and its `.glb` output |
 | `MonoGame.Motils.Gltf.Demo.Vulkan/`, `Demo.OpenGL/`, `Demo.DX12/` | Full demo apps with the showcase models |
-| `MonoGame.Motils.Gltf.Demo.MinimalVulkan/`, `Demo.MySkinned/` | Small apps for single features |
+| `MonoGame.Motils.Gltf.Demo.VulkanMinimal/`, `Demo.MySkinned/` | Small apps for single features |
+| `MonoGame.Motils.Gltf.Demo.VulkanDebugging/` | Vulkan debugging rig for bloom and render problems: one `ShowcaseDemo03.glb` actor with the same settings as VulkanMinimalGame and a camera and animation readout on screen; F12 writes the camera, animation time, lights, nodes and render flags to a log. `--no-*` flags step settings down |
 | `Samples/QuickStart/`, `Samples/ShaderSource/` | Minimal apps for the two consumer routes (see [Samples/README.md](Samples/README.md)) |
 
 ## Build and run

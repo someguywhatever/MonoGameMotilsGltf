@@ -4,18 +4,18 @@ using MonoGame.Motils.Gltf.Runtime;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
-namespace MonoGame.Motils.Gltf.Demo.MinimalVulkan
+namespace MonoGame.Motils.Gltf.Demo.VulkanMinimal
 {
     // Smallest useful consumer of MonoGame.Motils.Gltf.Runtime. It has no Content folder, no .mgcb
     // file and no shader setup: GltfRuntime.DefaultInitialization supplies the effects,
     // renderer, environment map and camera. Mouse orbit and drag and drop are opt-in, so
     // this demo asks for them explicitly.
-    public class MinimalGame : Game
+    public class VulkanMinimalGame : Game
     {
         private readonly GraphicsDeviceManager _graphics;
         private GltfRuntime _runtime;
 
-        public MinimalGame(string[] args)
+        public VulkanMinimalGame(string[] args)
         {
             _graphics = new GraphicsDeviceManager(this)
             {
@@ -38,7 +38,7 @@ namespace MonoGame.Motils.Gltf.Demo.MinimalVulkan
                 useBasicDefaults: true, enableMouseInput: true, enableDragDrop: true,
                 graphics: _graphics, multiActorView: true);
 
-            _runtime.Renderer.EnableBloom = false;
+            _runtime.Renderer.EnableBloom = true;
 
 
             // The showcase model ships as the default example. Each Load adds an actor;
@@ -46,7 +46,7 @@ namespace MonoGame.Motils.Gltf.Demo.MinimalVulkan
             _runtime.Load(Path.Combine(AppContext.BaseDirectory,
                 "SampleModels", "ShowcaseDemo03.glb"));
 
-            Window.Title = "MonoGame.Motils.Gltf.Demo.MinimalVulkan - drop .glb files here";
+            Window.Title = "MonoGame.Motils.Gltf.Demo.VulkanMinimal - drop .glb files here";
         }
 
         protected override void Update(GameTime gameTime)

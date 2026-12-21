@@ -1076,13 +1076,13 @@ float xGeometrySmith(float3 N, float3 V, float3 L, float roughness)
 // Fresnel - Schlick
 float3 xfresnelSchlick(float cosTheta, float3 F0)
 {
-    return F0 + (1.0f - F0) * pow(1.0f - cosTheta, 5.0f);
+    return F0 + (1.0f - F0) * pow(saturate(1.0f - cosTheta), 5.0f);
 }
 
 // Fresnel - Schlick with Roughness
 float3 xfresnelSchlickRoughness(float cosTheta, float3 F0, float roughness)
 {
-    return F0 + (max((float3(1.0f, 1.0f, 1.0f) - roughness), F0) - F0) * pow(1.0f - cosTheta, 5.0f);
+    return F0 + (max((float3(1.0f, 1.0f, 1.0f) - roughness), F0) - F0) * pow(saturate(1.0f - cosTheta), 5.0f);
 }
 
 //=============================================================================
@@ -2025,7 +2025,7 @@ float4 PbrWithLightsAndEnvMap(float3 P, float4 baseColor, float4 aoMetalRoughnes
         // below picks between them and the no-anisotropy path is unchanged.
         float NDF = xDistributionGGX(N, H, roughness);
         float G = xGeometrySmith(N, V, L, roughness);
-        float vDotH = max(dot(H, V), 0.0f);
+        float vDotH = saturate(dot(H, V));
         float3 F = xfresnelSchlick(vDotH, F0);
         
         float3 kS = F;

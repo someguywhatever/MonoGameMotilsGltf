@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <TieredCompilation>false</TieredCompilation>
+    <MonoGamePlatform>DesktopVK</MonoGamePlatform>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Repo debugging rig: reuses the generated test models from ModelLab. -->
+    <None Include="..\MonoGame.Motils.Gltf.ModelLab\Models\ShowcaseDemo03.glb" Link="SampleModels\ShowcaseDemo03.glb" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MonoGame.Motils.Gltf.ModelLab\Models\GlassPaneTest.glb" Link="SampleModels\GlassPaneTest.glb" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MonoGame.Motils.Gltf.ModelLab\Models\CrystalCurtainTest.glb" Link="SampleModels\CrystalCurtainTest.glb" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MonoGame.Framework.Native" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Windows.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Mac.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Linux.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Content.Builder.Task" Version="3.8.*" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MonoGame.Motils.Gltf.Runtime\MonoGame.Motils.Gltf.Runtime.csproj" />
+  </ItemGroup>
+</Project>
