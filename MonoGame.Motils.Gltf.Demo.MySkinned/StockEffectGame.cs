@@ -61,8 +61,10 @@ namespace MonoGame.Motils.Gltf.Demo.MySkinned
 
             if (string.IsNullOrEmpty(_modelPath))
             {
+                //_modelPath = Path.Combine(AppContext.BaseDirectory,
+                //    "SampleModels", "SkinnedMetalRoughTest.glb");
                 _modelPath = Path.Combine(AppContext.BaseDirectory,
-                    "SampleModels", "SkinnedMetalRoughTest.glb");
+                    "SampleModels", "ReferenceGrid.glb");
             }
 
             _graphics = new GraphicsDeviceManager(this)
