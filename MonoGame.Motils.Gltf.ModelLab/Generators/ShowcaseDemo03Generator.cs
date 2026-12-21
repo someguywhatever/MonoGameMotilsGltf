@@ -30,7 +30,7 @@ namespace MonoGame.Motils.Gltf.ModelLab.Generators
         private static readonly (char Left, char Right, float Adjustment)[] LabelKerning =
         {
             ('G', 'L', 0.5f),
-            ('L', 'T', -0.3f)
+            ('L', 'T', -0.8f)
         };
 
         private const float StageTop = 0.30f;

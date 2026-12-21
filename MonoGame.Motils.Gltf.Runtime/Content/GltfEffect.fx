@@ -453,7 +453,8 @@ float3 poi;
 // SLOT LEDGER (kept in step with Notes/TextureBudget.txt). Material maps run t0..t8
 // in declaration order, IBL t9..t10, and the transmission slots t11..t13. Fourteen of
 // the sixteen textures the effect compiler accepts are bound, contiguously from t0;
-// t14 is the A-06 shadow map (D-346) and t15 is the last spare (D-107).
+// t14 is the A-06 shadow map (D-346) 
+// t15 is the last spare (D-107).
 //
 //   t0  TextureBaseColor       RGBA  RGB albedo,            A alpha cutout
 //   t1  TextureEmissive        RGB   emissive colour
