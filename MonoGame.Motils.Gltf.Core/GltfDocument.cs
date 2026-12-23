@@ -627,9 +627,12 @@ namespace MonoGame.Motils.Gltf.Core
             GltfImage image = Model.Images.FirstOrDefault(i => i.ImageIndex == imageIndex);
             if (image == null) throw new ArgumentException($"No image with index {imageIndex}.", nameof(imageIndex));
 
-            image.Bytes = bytes;
+            // Copy the caller's buffer. The caller may reuse or change its array after
+            // the call; the document keeps its own bytes.
+            byte[] copy = (byte[])bytes.Clone();
+            image.Bytes = copy;
             image.MimeType = mimeType;
-            _imageBytes[imageIndex] = bytes;
+            _imageBytes[imageIndex] = copy;
             _imageMime[imageIndex] = mimeType;
         }
 
@@ -639,14 +642,16 @@ namespace MonoGame.Motils.Gltf.Core
             int index = Model.Images.Count;
             ValidateImage(index, bytes, mimeType);
 
+            // Copy the caller's buffer, as SetImageData does.
+            byte[] copy = (byte[])bytes.Clone();
             Model.Images.Add(new GltfImage
             {
                 ImageIndex = index,
                 Name = name ?? $"Image_{index}",
                 MimeType = mimeType,
-                Bytes = bytes
+                Bytes = copy
             });
-            _imageBytes[index] = bytes;
+            _imageBytes[index] = copy;
             _imageMime[index] = mimeType;
             return index;
         }

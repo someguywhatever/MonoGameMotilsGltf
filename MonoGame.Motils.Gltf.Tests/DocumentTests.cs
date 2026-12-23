@@ -766,9 +766,19 @@ namespace MonoGame.Motils.Gltf.Tests
             try { doc.SetImageData(0, png, "image/jpeg"); } catch (ArgumentException) { threw = true; }
             Assert.True(threw, "mime and magic bytes must match");
 
+            byte[] expected = (byte[])png.Clone();
             doc.SetImageData(0, png, "image/png");
             int added = doc.AddImage(png, "image/png", "AddedImage");
             Assert.Equal(originalImageCount, added, "added image index");
+
+            // The caller reuses its buffer after the calls (for example another image or
+            // a decode scratch buffer). The document must keep its own copy of the bytes.
+            png = new byte[expected.Length];
+            Array.Copy(expected, png, expected.Length);
+            png[8] = (byte)(png[8] ^ 0xFF);
+            Assert.True(!png.SequenceEqual(expected), "caller buffer was changed after the calls");
+            Assert.True(doc.Model.Images[0].Bytes.SequenceEqual(expected), "image 0 kept its own copy");
+            Assert.True(doc.Model.Images[added].Bytes.SequenceEqual(expected), "added image kept its own copy");
 
             byte[] saved = doc.ToGlbBytes();
             GlbParts oldParts = GlbTestUtil.ReadParts(original);
@@ -778,11 +788,11 @@ namespace MonoGame.Motils.Gltf.Tests
 
             GltfModel reloaded = new GltfLoader().LoadGlb(saved, "images");
             Assert.Equal(originalImageCount + 1, reloaded.Images.Count, "image count after add");
-            Assert.True(reloaded.Images[0].Bytes.SequenceEqual(png), "image 0 bytes reload");
+            Assert.True(reloaded.Images[0].Bytes.SequenceEqual(expected), "image 0 bytes reload");
             Assert.Equal("image/png", reloaded.Images[0].MimeType, "image 0 mime");
             Assert.Equal("AddedImage", reloaded.Images[added].Name, "added image name");
-            Assert.True(reloaded.Images[added].Bytes.SequenceEqual(png), "added image bytes reload");
-            Assert.True(reloaded.Images[added].ByteCount == png.Length, "added image byte count");
+            Assert.True(reloaded.Images[added].Bytes.SequenceEqual(expected), "added image bytes reload");
+            Assert.True(reloaded.Images[added].ByteCount == expected.Length, "added image byte count");
             ReloadAndCheck(doc, saved, "image edit");
         }
     }
