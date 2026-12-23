@@ -10,4 +10,5 @@
   <Project Path="Samples/QuickStart/QuickStart.csproj" />
   <Project Path="Samples/ShaderSource/ShaderSource.csproj" />
   <Project Path="MonoGame.Motils.Gltf.ModelLab/MonoGame.Motils.Gltf.ModelLab.csproj" />
+  <Project Path="MonoGame.Motils.Gltf.Tests/MonoGame.Motils.Gltf.Tests.csproj" />
 </Solution>

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>MonoGame.Motils.Gltf.Tests</RootNamespace>
+    <AssemblyName>MonoGame.Motils.Gltf.Tests</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- CPU-only tests for Core. No packages, no GPU, no MonoGame. -->
+    <ProjectReference Include="..\MonoGame.Motils.Gltf.Core\MonoGame.Motils.Gltf.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="INITIAL_RULES.md" />
+  </ItemGroup>
+
+</Project>

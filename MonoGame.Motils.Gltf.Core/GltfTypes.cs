@@ -135,6 +135,12 @@ namespace MonoGame.Motils.Gltf.Core
 
         // EXT_mesh_gpu_instancing: node-space copy matrices, or null when the file names none.
         public List<Matrix> InstanceTransforms { get; set; }
+
+        // Document ids set by GltfDocument's Runtime view, so later phases can update a
+        // Runtime mesh by document identity instead of by list position. -1 when unknown.
+        public int DocumentNodeId { get; set; } = -1;
+        public int DocumentMeshId { get; set; } = -1;
+        public int DocumentPrimitiveId { get; set; } = -1;
     }
 
     // KHR_materials_variants mapping on a primitive.

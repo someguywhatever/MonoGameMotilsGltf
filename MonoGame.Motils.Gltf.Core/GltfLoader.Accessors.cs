@@ -542,7 +542,7 @@ namespace MonoGame.Motils.Gltf.Core
         }
 
         // The node's weights override the mesh's defaults; a partial list leaves the rest at zero.
-        private static float[] BuildAuthoredWeights(int targetCount, float[] meshWeights, float[] nodeWeights)
+        internal static float[] BuildAuthoredWeights(int targetCount, float[] meshWeights, float[] nodeWeights)
         {
             var weights = new float[targetCount];
             float[] source = nodeWeights ?? meshWeights;
@@ -556,7 +556,7 @@ namespace MonoGame.Motils.Gltf.Core
         }
 
         // The CPU half of morphing: base shape plus every target scaled by its weight.
-        private static void ApplyMorphWeightsToVertices(GltfVertex[] vertices, GltfVertex[] baseVertices,
+        internal static void ApplyMorphWeightsToVertices(GltfVertex[] vertices, GltfVertex[] baseVertices,
             List<GltfMorphTarget> targets, float[] weights)
         {
             if (vertices == null || baseVertices == null || targets == null || weights == null) return;
