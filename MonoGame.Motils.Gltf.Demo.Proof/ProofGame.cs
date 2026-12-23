@@ -36,6 +36,7 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
     {
         private const int BackBufferWidth = 1280;
         private const int BackBufferHeight = 720;
+        private const float InputCameraSpeed = 4f;
 
         private readonly GraphicsDeviceManager _graphics;
         private readonly string _modelPath;
@@ -102,6 +103,7 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
         private Color[] _pixelsInputOrbitBefore;
         private Color[] _pixelsInputFreeBefore;
         private Color[] _pixelsInputPerspective;
+        private bool _inputProjectionKeyDown;
 
         public bool Failed => _failures > 0;
 
@@ -206,7 +208,6 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
             {
                 ProjectionMode = GltfProjectionMode.Perspective,
                 FieldOfView = MathHelper.PiOver4,
-                EnableInput = false,
                 Yaw = 0.42f,
                 Pitch = 0.26f
             };
@@ -1194,7 +1195,6 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
             float aspect = _viewport.Width / (float)_viewport.Height;
             var moved = new GltfFreeCamera
             {
-                EnableInput = false,
                 ProjectionMode = GltfProjectionMode.Perspective,
                 FieldOfView = _camera.FieldOfView,
                 Position = _camera.Position,
@@ -1861,26 +1861,26 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
             WriteLog("[proof] step 25: fake keyboard free-camera keys in a live window");
             Viewport viewport = _runtime.GraphicsDevice.Viewport;
             BoundingBox box = TransformBox(ModelBounds.Compute(_inputActor.Model).Box, _inputActor.World);
-            _inputCamera = new GltfFreeCamera { EnableInput = true, Yaw = 0.35f, Pitch = 0.18f };
+            _inputCamera = new GltfFreeCamera { Yaw = 0.35f, Pitch = 0.18f };
             _inputCamera.Frame(box, viewport.AspectRatio);
+            _inputProjectionKeyDown = false;
 
             _pixelsInputFreeBefore = RenderFreeCameraFrame("28_input_free_before.png");
             Check(_pixelsInputFreeBefore != null && _pixelsInputFreeBefore.Length == _viewport.Width * _viewport.Height,
                 $"free camera baseline frame captured ({_pixelsInputFreeBefore?.Length ?? 0} pixels)");
 
-            MouseState neutralMouse = FakeMouse(viewport.Width / 2, viewport.Height / 2, false);
             Vector3 origin = _inputCamera.Position;
             Vector3 forward = _inputCamera.Forward;
             Vector3 right = _inputCamera.Right;
-            CheckFreeCameraKey(Keys.W, origin, forward, "forward", neutralMouse);
-            CheckFreeCameraKey(Keys.S, origin, -forward, "back", neutralMouse);
-            CheckFreeCameraKey(Keys.D, origin, right, "right", neutralMouse);
-            CheckFreeCameraKey(Keys.A, origin, -right, "left", neutralMouse);
-            CheckFreeCameraKey(Keys.Space, origin, Vector3.Up, "up", neutralMouse);
-            CheckFreeCameraKey(Keys.LeftControl, origin, -Vector3.Up, "down", neutralMouse);
+            CheckFreeCameraKey(Keys.W, origin, forward, "forward");
+            CheckFreeCameraKey(Keys.S, origin, -forward, "back");
+            CheckFreeCameraKey(Keys.D, origin, right, "right");
+            CheckFreeCameraKey(Keys.A, origin, -right, "left");
+            CheckFreeCameraKey(Keys.Space, origin, Vector3.Up, "up");
+            CheckFreeCameraKey(Keys.LeftControl, origin, -Vector3.Up, "down");
 
             _inputCamera.Position = origin;
-            _inputCamera.Update(0.5f, new KeyboardState(Keys.S, Keys.D, Keys.Space), neutralMouse, neutralMouse, false);
+            ApplyFakeFreeCameraKeys(_inputCamera, new KeyboardState(Keys.S, Keys.D, Keys.Space), 0.5f);
             Vector3 combined = _inputCamera.Position - origin;
             WriteLog($"[proof] fake free-camera keys S+D+Space move delta={F(combined)}");
             Check(Vector3.Dot(combined, -forward) > 0.5f &&
@@ -1896,11 +1896,10 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
             Check(diff > 1000, $"fake keyboard free-camera movement changed {diff} pixels on the GPU target");
         }
 
-        private void CheckFreeCameraKey(Keys key, Vector3 origin, Vector3 expectedDirection, string label,
-            MouseState neutralMouse)
+        private void CheckFreeCameraKey(Keys key, Vector3 origin, Vector3 expectedDirection, string label)
         {
             _inputCamera.Position = origin;
-            _inputCamera.Update(0.25f, new KeyboardState(key), neutralMouse, neutralMouse, false);
+            ApplyFakeFreeCameraKey(_inputCamera, key, 0.25f * InputCameraSpeed);
             Vector3 delta = _inputCamera.Position - origin;
             float along = Vector3.Dot(delta, expectedDirection);
             bool straight = Vector3.Cross(delta, expectedDirection).Length() < 1e-3f;
@@ -1915,14 +1914,13 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
             Viewport viewport = _runtime.GraphicsDevice.Viewport;
             BoundingBox box = TransformBox(ModelBounds.Compute(_inputActor.Model).Box, _inputActor.World);
             _inputCamera.Frame(box, viewport.AspectRatio);
-            MouseState neutralMouse = FakeMouse(viewport.Width / 2, viewport.Height / 2, false);
             _pixelsInputPerspective = RenderFreeCameraFrame("30_input_perspective_before.png");
             Check(_inputCamera.ProjectionMode == GltfProjectionMode.Perspective,
                 "free camera starts in perspective mode");
             Matrix perspective = _inputCamera.GetProjection(viewport.AspectRatio);
             Check(MathF.Abs(perspective.M44) < 1e-5f, "perspective projection matrix has M44=0");
 
-            _inputCamera.Update(0f, new KeyboardState(Keys.P), neutralMouse, neutralMouse, false);
+            ApplyFakeProjectionKey(new KeyboardState(Keys.P));
             Check(_inputCamera.ProjectionMode == GltfProjectionMode.Orthographic,
                 "fake key P switches the free camera to orthographic");
             Matrix orthographic = _inputCamera.GetProjection(viewport.AspectRatio);
@@ -1932,11 +1930,11 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
             WriteLog($"[proof] perspective to orthographic pixel difference={diff}");
             Check(diff > 1000, $"fake key P changed {diff} pixels on the GPU target");
 
-            _inputCamera.Update(0f, new KeyboardState(Keys.P), neutralMouse, neutralMouse, false);
+            ApplyFakeProjectionKey(new KeyboardState(Keys.P));
             Check(_inputCamera.ProjectionMode == GltfProjectionMode.Orthographic,
                 "holding fake key P does not toggle the projection again");
-            _inputCamera.Update(0f, new KeyboardState(), neutralMouse, neutralMouse, false);
-            _inputCamera.Update(0f, new KeyboardState(Keys.P), neutralMouse, neutralMouse, false);
+            ApplyFakeProjectionKey(new KeyboardState());
+            ApplyFakeProjectionKey(new KeyboardState(Keys.P));
             Check(_inputCamera.ProjectionMode == GltfProjectionMode.Perspective,
                 "second fake key P press returns to perspective");
             Color[] restored = RenderFreeCameraFrame("32_input_perspective_after.png");
@@ -2014,6 +2012,32 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
                     "removing the live input actor releases its pooled resources");
             }
             _inputCamera = null;
+        }
+
+        private static void ApplyFakeFreeCameraKeys(GltfFreeCamera camera, KeyboardState keyboard, float deltaSeconds)
+        {
+            float forward = (keyboard.IsKeyDown(Keys.W) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.S) ? 1f : 0f);
+            float right = (keyboard.IsKeyDown(Keys.D) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.A) ? 1f : 0f);
+            float up = (keyboard.IsKeyDown(Keys.Space) ? 1f : 0f) - (keyboard.IsKeyDown(Keys.LeftControl) ? 1f : 0f);
+            float step = MathF.Max(deltaSeconds, 0f) * InputCameraSpeed;
+            camera.Move(right * step, up * step, forward * step);
+        }
+
+        private static void ApplyFakeFreeCameraKey(GltfFreeCamera camera, Keys key, float step)
+        {
+            if (key == Keys.W) camera.Move(0f, 0f, step);
+            else if (key == Keys.S) camera.Move(0f, 0f, -step);
+            else if (key == Keys.D) camera.Move(step, 0f, 0f);
+            else if (key == Keys.A) camera.Move(-step, 0f, 0f);
+            else if (key == Keys.Space) camera.Move(0f, step, 0f);
+            else if (key == Keys.LeftControl) camera.Move(0f, -step, 0f);
+        }
+
+        private void ApplyFakeProjectionKey(KeyboardState keyboard)
+        {
+            bool down = keyboard.IsKeyDown(Keys.P);
+            if (down && !_inputProjectionKeyDown) _inputCamera.ToggleProjection();
+            _inputProjectionKeyDown = down;
         }
 
         private static MouseState FakeMouse(int x, int y, bool leftPressed)

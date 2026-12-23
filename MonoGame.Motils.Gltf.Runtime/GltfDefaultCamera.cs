@@ -6,6 +6,7 @@ namespace MonoGame.Motils.Gltf.Runtime
 {
     // Small orbit camera used by GltfRuntime's basic defaults. It frames a model from its box
     // extents the same way the reference viewer does. Left-drag orbits and the wheel zooms.
+    // The app chooses key bindings and calls Move or ToggleProjection.
     public sealed class GltfDefaultCamera
     {
         public Vector3 Target { get; set; }
@@ -91,16 +92,44 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (inside && wheel != 0) Zoom(wheel);
         }
 
+        // Moves the orbit target along the camera's view axes: positive right, up, forward.
+        // The app chooses key bindings and calls Move with its own step size.
+        public void Move(float right, float up, float forward)
+        {
+            if (right == 0f && up == 0f && forward == 0f) return;
+
+            Vector3 viewForward = Target - Position;
+            if (viewForward.LengthSquared() < 1e-12f) return;
+            viewForward.Normalize();
+            Vector3 viewRight = Vector3.Cross(viewForward, Vector3.Up);
+            if (viewRight.LengthSquared() < 1e-12f) viewRight = Vector3.Right;
+            else viewRight.Normalize();
+
+            Target += viewForward * forward + viewRight * right + Vector3.Up * up;
+        }
+
+        public void ToggleProjection() =>
+            ProjectionMode = ProjectionMode == GltfProjectionMode.Perspective
+                ? GltfProjectionMode.Orthographic
+                : GltfProjectionMode.Perspective;
+
         public Matrix GetView() => Matrix.CreateLookAt(Position, Target, Vector3.Up);
 
-        public Matrix GetProjection(float aspect)
+        public void GetClipPlanes(out float nearPlane, out float farPlane)
         {
             Vector3 position = Position;
             float distance = Vector3.Distance(position, Target);
             float nearest = Math.Max(0f, distance - BoundsRadius);
             float farthest = distance + BoundsRadius;
-            float nearPlane = Math.Max(BoundsRadius * 0.02f, nearest * 0.5f);
-            float farPlane = Math.Max(Math.Max(BoundsRadius * 200f, farthest * 1.5f), 100f);
+            nearPlane = Math.Max(BoundsRadius * 0.02f, nearest * 0.5f);
+            farPlane = Math.Max(Math.Max(BoundsRadius * 200f, farthest * 1.5f), 100f);
+        }
+
+        public Matrix GetProjection(float aspect)
+        {
+            Vector3 position = Position;
+            float distance = Vector3.Distance(position, Target);
+            GetClipPlanes(out float nearPlane, out float farPlane);
 
             if (ProjectionMode == GltfProjectionMode.Orthographic)
             {

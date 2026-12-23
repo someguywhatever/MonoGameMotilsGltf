@@ -27,7 +27,8 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Camera_Free_LookTurnsAndClampsPitch", FreeCameraLookTurnsAndClamps);
             Harness.Run("Camera_Free_FrameCentersBoxAndFits", FreeCameraFrameCentersBox);
             Harness.Run("Camera_Free_OrthographicZoomChangesHeight", FreeCameraOrthographicZoom);
-            Harness.Run("Camera_Free_ProjectionKeyToggles", FreeCameraProjectionKeyToggles);
+            Harness.Run("Camera_Free_ToggleProjection", FreeCameraToggleProjection);
+            Harness.Run("Camera_Default_MoveAndProjectionToggle", DefaultCameraMoveAndProjectionToggle);
             Harness.Run("Pick_Model_RayHitsQuad_ReturnsTriangleAndPoint", PickQuadTriangle);
             Harness.Run("Pick_Model_RayMiss_ReturnsNull", PickMissReturnsNull);
             Harness.Run("Pick_Model_MeshBoundsLargerThanGeometry", PickBoundsVsTriangle);
@@ -295,24 +296,38 @@ namespace MonoGame.Motils.Gltf.Tests
         private static Ray DownRay(float x, float y, float z = 3f) =>
             new Ray(new Vector3(x, y, z), new Vector3(0f, 0f, -1f));
 
-        private static void FreeCameraProjectionKeyToggles()
+        private static void DefaultCameraMoveAndProjectionToggle()
+        {
+            var camera = new GltfDefaultCamera { Target = Vector3.Zero, Distance = 5f };
+            camera.Move(0f, 0f, 0.625f);
+            Assert.True(camera.Target.Z < -0.5f && MathF.Abs(camera.Target.X) < 1e-5f,
+                "forward move shifts the orbit target along -Z");
+            camera.Target = Vector3.Zero;
+            camera.Move(0.5f, 0f, 0f);
+            Assert.Close(0.5f, camera.Target.X, 1e-5f, "right move shifts the orbit target along +X");
+            camera.Target = Vector3.Zero;
+            camera.Move(0.2f, 0.3f, -0.4f);
+            Assert.Close(0.2f, camera.Target.X, 1e-5f, "combined move X");
+            Assert.Close(0.3f, camera.Target.Y, 1e-5f, "combined move Y");
+            Assert.Close(0.4f, camera.Target.Z, 1e-5f, "combined move Z");
+
+            camera.ToggleProjection();
+            Assert.True(camera.ProjectionMode == GltfProjectionMode.Orthographic,
+                "toggle switches the default camera to orthographic");
+            camera.ToggleProjection();
+            Assert.True(camera.ProjectionMode == GltfProjectionMode.Perspective,
+                "second toggle returns the default camera to perspective");
+        }
+
+        private static void FreeCameraToggleProjection()
         {
             var camera = new GltfFreeCamera();
-            var mouse = new MouseState(10, 10, 0, ButtonState.Released, ButtonState.Released,
-                ButtonState.Released, ButtonState.Released, ButtonState.Released);
-            var pDown = new KeyboardState(Keys.P);
-            var up = new KeyboardState();
-
-            camera.Update(0f, pDown, mouse, mouse, false);
+            camera.ToggleProjection();
             Assert.True(camera.ProjectionMode == GltfProjectionMode.Orthographic,
-                "P switches the free camera to orthographic");
-            camera.Update(0f, pDown, mouse, mouse, false);
-            Assert.True(camera.ProjectionMode == GltfProjectionMode.Orthographic,
-                "holding P does not toggle the projection again");
-            camera.Update(0f, up, mouse, mouse, false);
-            camera.Update(0f, pDown, mouse, mouse, false);
+                "toggle switches the free camera to orthographic");
+            camera.ToggleProjection();
             Assert.True(camera.ProjectionMode == GltfProjectionMode.Perspective,
-                "the next P press returns to perspective");
+                "second toggle returns the free camera to perspective");
         }
 
         private static void PickQuadTriangle()

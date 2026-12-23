@@ -45,12 +45,11 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
         private MouseState _previousMouse;
         private bool _applyingClientSize;
 
-        private BoundingBox _boundsBox = new BoundingBox(new Vector3(-1f), new Vector3(1f));
-        private float _boundsRadius = 1f;
-        private Vector3 _cameraTarget;
-        private float _cameraYaw;
-        private float _cameraPitch;
-        private float _cameraDistance = 5f;
+        private readonly GltfDefaultCamera _camera = new GltfDefaultCamera();
+        private Vector2 _mousePressPosition;
+        private bool _mousePressMoved;
+        private GltfDebugOverlay _selectionOverlay;
+        private GltfPickHit _selectedHit;
 
         private readonly string _screenshotPath;
         private readonly string _logPath;
@@ -205,6 +204,9 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
                 EnableShadows = _enableShadows,
                 ShowGround = _showGround
             };
+            _selectionOverlay = new GltfDebugOverlay(GraphicsDevice) { DepthTest = false };
+            _selectionOverlay.Options.Bounds = true;
+            _selectionOverlay.Options.Wireframe = true;
             WriteLog($"[options] shadows={(_enableShadows ? "on" : "off")} ground={(_showGround ? "on" : "off")} " +
                      $"bloom={(_enableBloom ? "on" : "off")} bloomThreshold={_bloomThreshold.ToString("G", CultureInfo.InvariantCulture)}");
 
@@ -327,7 +329,7 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
                      $"bounds min {F(bounds.Box.Min)} max {F(bounds.Box.Max)} radius {modelRadius.ToString("F3", CultureInfo.InvariantCulture)}");
             WriteLog($"[actor] {_actors.Count} {Path.GetFileName(path)} scale {scale.ToString("F3", CultureInfo.InvariantCulture)} " +
                      $"position {F(position)}");
-            WriteLog($"[camera] target {F(_cameraTarget)} zoom {_cameraDistance.ToString("F3", CultureInfo.InvariantCulture)}");
+            WriteLog($"[camera] target {F(_camera.Target)} zoom {_camera.Distance.ToString("F3", CultureInfo.InvariantCulture)}");
 
             UpdateTitle();
             return actor;
@@ -342,7 +344,8 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
             }
 
             Window.Title = $"MonoGame.Motils.Gltf.Demo.OpenGL - {_actors.Count} actor(s) " +
-                           "(Tab/Right add model, Left remove last, Space play/pause, R reset camera, H shadows, G ground, Esc exit)";
+                           "(Tab/Right add model, Left remove last, Enter play/pause, R reset camera, " +
+                           "W/A/S/D/Space/Ctrl move camera, P projection, click pick, H shadows, G ground, Esc exit)";
         }
 
         private static string F(Vector3 v) =>
@@ -352,23 +355,20 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
 
         private void ResetCamera()
         {
-            _cameraYaw = 0f;
-            _cameraPitch = 0f;
-
             if (_actors.Count == 0)
             {
-                _boundsBox = new BoundingBox(new Vector3(-1f), new Vector3(1f));
-                _boundsRadius = 1f;
-                _cameraTarget = Vector3.Zero;
-                _cameraDistance = 5f;
+                _camera.Target = Vector3.Zero;
+                _camera.Yaw = 0f;
+                _camera.Pitch = 0f;
+                _camera.Distance = 5f;
                 return;
             }
 
-            _boundsBox = ComputeSceneBounds();
-            Vector3 extent = _boundsBox.Max - _boundsBox.Min;
-            _boundsRadius = Math.Max(extent.Length() * 0.5f, 1e-5f);
-            _cameraTarget = (_boundsBox.Min + _boundsBox.Max) * 0.5f;
-            _cameraDistance = CalculateOptimalZoom();
+            BoundingBox bounds = ComputeSceneBounds();
+            Vector3 extent = bounds.Max - bounds.Min;
+            float radius = Math.Max(extent.Length() * 0.5f, 1e-5f);
+            float aspect = GraphicsDevice.Viewport.Width / (float)Math.Max(1, GraphicsDevice.Viewport.Height);
+            _camera.Frame(bounds, radius, aspect);
         }
 
         private BoundingBox ComputeSceneBounds()
@@ -405,24 +405,6 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
             return new BoundingBox(min, max);
         }
 
-        // Frames the box's own extents in the level camera's frame, the same fit the reference
-        // viewer uses. 1.1 leaves a margin so the silhouette does not touch the frame edge.
-        private float CalculateOptimalZoom()
-        {
-            float aspect = GraphicsDevice.Viewport.Width / (float)Math.Max(1, GraphicsDevice.Viewport.Height);
-            const float fovY = MathHelper.PiOver4;
-            float fovX = 2f * MathF.Atan(MathF.Tan(fovY * 0.5f) * aspect);
-
-            float halfX = Math.Max(_boundsBox.Max.X - _boundsBox.Min.X, 0f) * 0.5f;
-            float halfY = Math.Max(_boundsBox.Max.Y - _boundsBox.Min.Y, 0f) * 0.5f;
-            float halfZ = Math.Max(_boundsBox.Max.Z - _boundsBox.Min.Z, 0f) * 0.5f;
-
-            float fitVertical = Math.Max(halfY, 1e-6f) / MathF.Tan(fovY * 0.5f);
-            float fitHorizontal = Math.Max(halfX, 1e-6f) / MathF.Tan(fovX * 0.5f);
-
-            return Math.Max((Math.Max(fitVertical, fitHorizontal) + halfZ) * 1.1f, 1e-4f);
-        }
-
         private void WriteLog(string message)
         {
             Console.WriteLine("[test] " + message);
@@ -449,7 +431,7 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
 
             if (_actors.Count > 0)
             {
-                if (WasPressed(keys, Keys.Space))
+                if (WasPressed(keys, Keys.Enter))
                 {
                     foreach (GltfActor actor in _actors)
                         ToggleAnimation(actor);
@@ -457,6 +439,8 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
 
                 if (WasPressed(keys, Keys.R))
                     ResetCamera();
+
+                UpdateCameraKeys(keys, gameTime);
 
                 if (WasPressed(keys, Keys.H))
                 {
@@ -474,7 +458,8 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
                     actor.Update(gameTime);
             }
 
-            UpdateCameraInput(mouse);
+            _camera.Update(mouse, _previousMouse, GraphicsDevice.Viewport.Width, GraphicsDevice.Viewport.Height);
+            UpdateClickPicking(mouse);
             _previousKeys = keys;
             _previousMouse = mouse;
 
@@ -483,6 +468,25 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
 
         private bool WasPressed(KeyboardState keys, Keys key) =>
             keys.IsKeyDown(key) && _previousKeys.IsKeyUp(key);
+
+        // The demo owns its key map. The camera only exposes actions.
+        private void UpdateCameraKeys(KeyboardState keys, GameTime gameTime)
+        {
+            if (WasPressed(keys, Keys.P))
+            {
+                _camera.ToggleProjection();
+                WriteLog($"[camera] projection {(_camera.ProjectionMode == GltfProjectionMode.Orthographic ? "orthographic" : "perspective")}");
+            }
+
+            float forward = (keys.IsKeyDown(Keys.W) ? 1f : 0f) - (keys.IsKeyDown(Keys.S) ? 1f : 0f);
+            float right = (keys.IsKeyDown(Keys.D) ? 1f : 0f) - (keys.IsKeyDown(Keys.A) ? 1f : 0f);
+            float up = (keys.IsKeyDown(Keys.Space) ? 1f : 0f) - (keys.IsKeyDown(Keys.LeftControl) ? 1f : 0f);
+            if (forward == 0f && right == 0f && up == 0f) return;
+
+            float delta = MathF.Min(MathF.Max((float)gameTime.ElapsedGameTime.TotalSeconds, 0f), 0.1f);
+            float step = MathF.Max(_camera.Distance * 0.5f, 0.5f) * delta;
+            _camera.Move(right * step, up * step, forward * step);
+        }
 
         private void AddNextModel()
         {
@@ -499,6 +503,8 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
             GltfActor last = _actors[_actors.Count - 1];
             _actors.RemoveAt(_actors.Count - 1);
             last.Dispose();
+            if (_selectedHit != null && ReferenceEquals(_selectedHit.Actor, last))
+                _selectedHit = null;
 
             _rowCursorX = _actors.Count > 0 ? ComputeSceneBounds().Max.X : 0f;
             ResetCamera();
@@ -524,26 +530,46 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
             }
         }
 
-        private void UpdateCameraInput(MouseState mouse)
+        private void UpdateClickPicking(MouseState mouse)
         {
             bool inside = mouse.X >= 0 && mouse.Y >= 0 &&
                           mouse.X < GraphicsDevice.Viewport.Width && mouse.Y < GraphicsDevice.Viewport.Height;
 
-            if (inside && mouse.LeftButton == ButtonState.Pressed)
+            if (mouse.LeftButton == ButtonState.Pressed && _previousMouse.LeftButton == ButtonState.Released)
             {
-                int dx = mouse.X - _previousMouse.X;
-                int dy = mouse.Y - _previousMouse.Y;
-                _cameraYaw -= dx * 0.01f;
-                _cameraPitch = MathHelper.Clamp(_cameraPitch - dy * 0.01f, -1.45f, 1.45f);
+                _mousePressPosition = new Vector2(mouse.X, mouse.Y);
+                _mousePressMoved = false;
+            }
+            else if (mouse.LeftButton == ButtonState.Pressed)
+            {
+                Vector2 delta = new Vector2(mouse.X, mouse.Y) - _mousePressPosition;
+                if (delta.LengthSquared() > 9f) _mousePressMoved = true;
+            }
+            else if (mouse.LeftButton == ButtonState.Released && _previousMouse.LeftButton == ButtonState.Pressed)
+            {
+                if (!_mousePressMoved && inside && _actors.Count > 0)
+                    PickAtScreen(new Vector2(mouse.X, mouse.Y));
+            }
+        }
+
+        private void PickAtScreen(Vector2 screenPosition)
+        {
+            Viewport viewport = GraphicsDevice.Viewport;
+            Matrix view = _camera.GetView();
+            Matrix projection = _camera.GetProjection(viewport.AspectRatio);
+            Ray ray = GltfCameraMath.ScreenPointToRay(screenPosition, view, projection, viewport);
+            GltfPickHit hit = GltfPicker.Pick(_actors, ray);
+            _selectedHit = hit;
+            if (hit == null)
+            {
+                WriteLog($"[pick] screen=({screenPosition.X.ToString("F0", CultureInfo.InvariantCulture)},{screenPosition.Y.ToString("F0", CultureInfo.InvariantCulture)}) none");
+                return;
             }
 
-            int wheel = mouse.ScrollWheelValue - _previousMouse.ScrollWheelValue;
-            if (inside && wheel != 0)
-            {
-                _cameraDistance *= MathF.Exp(-wheel * 0.001f);
-                _cameraDistance = MathHelper.Clamp(_cameraDistance,
-                    _boundsRadius * 0.05f, _boundsRadius * 50f);
-            }
+            int actorIndex = _actors.IndexOf(hit.Actor);
+            WriteLog($"[pick] screen=({screenPosition.X.ToString("F0", CultureInfo.InvariantCulture)},{screenPosition.Y.ToString("F0", CultureInfo.InvariantCulture)}) " +
+                     $"actor={actorIndex + 1} mesh={hit.MeshIndex} '{hit.Mesh?.Name}' instance={hit.InstanceIndex} " +
+                     $"triangle={hit.TriangleIndex} distance={hit.Distance.ToString("F3", CultureInfo.InvariantCulture)}");
         }
 
         protected override void Draw(GameTime gameTime)
@@ -556,26 +582,28 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
                 return;
             }
 
-            float aspect = GraphicsDevice.Viewport.AspectRatio;
-            const float fov = MathHelper.PiOver4;
-
-            float cosPitch = MathF.Cos(_cameraPitch);
-            Vector3 offset = new Vector3(
-                cosPitch * MathF.Sin(_cameraYaw),
-                MathF.Sin(_cameraPitch),
-                cosPitch * MathF.Cos(_cameraYaw)) * _cameraDistance;
-            Vector3 cameraPosition = _cameraTarget + offset;
-
-            float distance = Vector3.Distance(cameraPosition, _cameraTarget);
-            float nearest = Math.Max(0f, distance - _boundsRadius);
-            float farthest = distance + _boundsRadius;
-            float nearPlane = Math.Max(_boundsRadius * 0.02f, nearest * 0.5f);
-            float farPlane = Math.Max(Math.Max(_boundsRadius * 200f, farthest * 1.5f), 100f);
-
-            Matrix projection = Matrix.CreatePerspectiveFieldOfView(fov, aspect, nearPlane, farPlane);
-            Matrix view = Matrix.CreateLookAt(cameraPosition, _cameraTarget, Vector3.Up);
+            Viewport viewport = GraphicsDevice.Viewport;
+            float aspect = viewport.AspectRatio;
+            Vector3 cameraPosition = _camera.Position;
+            _camera.GetClipPlanes(out float nearPlane, out float farPlane);
+            Matrix view = _camera.GetView();
+            Matrix projection = _camera.GetProjection(aspect);
 
             _renderer.Draw(_actors, view, projection, cameraPosition);
+            if (_selectedHit != null && _selectionOverlay != null)
+            {
+                _selectionOverlay.Clear();
+                _selectionOverlay.Add(_selectedHit);
+                RenderTarget2D frameTarget = _renderer.FrameTarget;
+                if (frameTarget != null && _selectionOverlay.LineCount > 0)
+                {
+                    GraphicsDevice.SetRenderTarget(frameTarget);
+                    GraphicsDevice.Viewport = new Viewport(0, 0, frameTarget.Width, frameTarget.Height);
+                    _selectionOverlay.Draw(view, projection);
+                    GraphicsDevice.SetRenderTarget(null);
+                    GraphicsDevice.Viewport = viewport;
+                }
+            }
 
             _renderedFrames++;
             if (_screenshotPath != null && _renderedFrames >= _screenshotFrames)
@@ -599,7 +627,7 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
                     frame.SaveAsPng(stream, frame.Width, frame.Height);
 
                 WriteLog($"[screenshot] {_screenshotPath} ({frame.Width}x{frame.Height}) " +
-                         $"zoom {_cameraDistance.ToString("F3", CultureInfo.InvariantCulture)} " +
+                         $"zoom {_camera.Distance.ToString("F3", CultureInfo.InvariantCulture)} " +
                          $"near {nearPlane.ToString("G4", CultureInfo.InvariantCulture)} " +
                          $"far {farPlane.ToString("G4", CultureInfo.InvariantCulture)} " +
                          $"eye {F(cameraPosition)} draws {_renderer.LastDrawCalls} batched {_renderer.LastBatchedMeshes}");
@@ -617,6 +645,9 @@ namespace MonoGame.Motils.Gltf.Demo.OpenGL
                 foreach (GltfActor actor in _actors)
                     actor.Dispose();
                 _actors.Clear();
+                _selectedHit = null;
+                _selectionOverlay?.Dispose();
+                _selectionOverlay = null;
 
                 _renderer?.Dispose();
                 _renderer = null;

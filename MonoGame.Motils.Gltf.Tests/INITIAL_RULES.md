@@ -34,6 +34,9 @@ redesign. Update this file when a rule changes; do not delete it.
 13. Any mouse or keyboard input the AI sends must use a fake (virtual) mouse and
     keyboard. It must not use the user's real mouse or keyboard, so it does not
     interfere with the user.
+14. Runtime camera classes do not bind keyboard keys. Each app owns its key map and
+    calls camera actions (`Move`, `Look`, `Orbit`, `Zoom`, `ToggleProjection`). An app
+    that does not call the optional mouse input method gets no input handling.
 
 ## Phases
 
@@ -152,10 +155,13 @@ Camera:
 
 - `GltfDefaultCamera.ProjectionMode` adds orthographic view beside perspective. The
   orbit camera keeps the same framing height at the target for both modes.
+  `Move(right, up, forward)` shifts the orbit target along the view axes and
+  `ToggleProjection()` switches perspective/orthographic. `GetClipPlanes` exposes the
+  near and far planes used by `GetProjection`. Runtime owns no key bindings.
 - `GltfFreeCamera` adds a free-flying camera: position, yaw, pitch, perspective and
   orthographic modes, `Move(right, up, forward)`, `Look(dx, dy)`, `Zoom(wheel)`,
-  `Frame(bounds, aspect)` and `Update` (W/S/A/D, Space, LeftControl, `P` toggles
-  perspective/orthographic on a new press, mouse look, wheel).
+  `Frame(bounds, aspect)` and `ToggleProjection()`. Runtime owns no key bindings.
+  An app maps its own keys and mouse buttons to these actions.
 - `GltfCameraMath` (`GltfProjectionMode` enum in the same file) gives the shared
   conversions: `TryWorldToScreen` (false behind the camera), `ScreenToWorld(screen,
   depth)` and `ScreenPointToRay`. Depth is [0, 1] from the near plane to the far plane.
@@ -175,17 +181,24 @@ Picking:
   world matrix. Vertex positions use the current runtime arrays, so morph weights
   apply. Ray/triangle test is two-sided Moller-Trumbore.
 
-Covered by CPU-only tests (22 new): default camera perspective and orthographic
+Covered by CPU-only tests (23 new): default camera perspective and orthographic
 projection, world/screen round trips in both modes, behind-camera rejection, screen
 ray equals camera forward, free camera move/look/clamp/frame/zoom, free camera `P`
-projection toggle, quad triangle hit, miss, bounds vs triangle, transformed (moved,
-rotated, scaled) actor, instanced copies, nearest of two actors with one shared model,
-hidden skip and include, actor filter, bounds-only, skinned path, and a screen pixel
-pick through the default camera.
+projection toggle, default camera `Move` and `ToggleProjection`, quad
+triangle hit, miss, bounds vs triangle, transformed (moved, rotated, scaled) actor,
+instanced copies, nearest of two actors with one shared model, hidden skip and include,
+actor filter, bounds-only, skinned path, and a screen pixel pick through the default
+camera.
 
 The GPU proof demo covers visual selection and live window input through a fake mouse
 and keyboard (no real desktop input): orbit drag through `GltfRuntime.Update`, free
-camera movement keys, perspective/orthographic `P` toggle, and mouse picking.
+camera movement keys, perspective/orthographic `P` toggle, and mouse picking. The
+ProofGame app owns the fake keyboard map and calls `GltfFreeCamera.Move` and
+`ToggleProjection`; Runtime has no key bindings. The OpenGL, Vulkan and DX12 demo apps
+use `GltfDefaultCamera` for orbit drag and wheel zoom, and own their key map for free
+camera movement and the `P` projection toggle. A click picks the mesh under the cursor
+with `GltfPicker`, logs the hit and draws a bounds and wireframe selection overlay.
+Enter plays or pauses animations; Space moves the camera up.
 
 Picking has no acceleration structure; every triangle of every tested copy is checked.
 Back faces are always hit.
@@ -445,8 +458,9 @@ document model. They write `proof.log` and run the same checks on the real devic
   pixel difference is 0 on OpenGL, Vulkan and DX12. Disposing the actor returns the pool
   to 0.
 - Live window input with a fake mouse and keyboard: uses `GltfRuntime.Update(GameTime,
-  MouseState)` and `GltfFreeCamera.Update` with supplied `MouseState` and `KeyboardState`
-  values, so no real desktop input is sent. It checks a left-drag orbit (`yaw -0.8`,
+  MouseState)` for orbit and a ProofGame-owned key map with supplied `KeyboardState`
+  values that calls `GltfFreeCamera.Move` and `ToggleProjection`, so no real desktop
+  input is sent and Runtime owns no key bindings. It checks a left-drag orbit (`yaw -0.8`,
   `pitch +0.4`; pixel difference 546910 OpenGL, 604759 Vulkan, 604333 DX12), all six
   free-camera keys W/S/A/D/Space/LeftControl plus a combined back/right/up move (pixel
   difference 395262 OpenGL, 395266 Vulkan, 395261 DX12), a fake `P` press switching to
@@ -499,7 +513,7 @@ target, both clips and both node instances. The original file, the original docu
   the second copy stay byte-identical and unchanged, and the edited copy saves
   byte-identical on reload.
 
-Tests: 113 passed, 0 failed, 0 known gaps. `baseline-counts.txt` includes `RigSkinTest.glb`.
+Tests: 114 passed, 0 failed, 0 known gaps. `baseline-counts.txt` includes `RigSkinTest.glb`.
 
 ## Phase 0 result
 
