@@ -259,6 +259,34 @@ namespace MonoGame.Motils.Gltf.Runtime
                     mesh.MorphWeights);
         }
 
+        // Rebuilds the clip list after animation edits in the document. The current clip
+        // stays selected when it still exists; otherwise the first clip is selected and
+        // playback stops. Call after editing clips with GltfAnimationEdit or
+        // GltfDocument.AddAnimation.
+        public void UpdateAnimations(GltfDocument document)
+        {
+            if (document == null) throw new ArgumentNullException(nameof(document));
+
+            _animations.Clear();
+            foreach (GltfAnimation source in document.Model.Animations)
+                if (source != null) _animations.Add(new RuntimeAnimation(source));
+
+            if (_animations.Count == 0)
+            {
+                _currentAnimation = 0;
+                _animationTime = 0f;
+                _animationPlaying = false;
+                return;
+            }
+
+            if (_currentAnimation < 0 || _currentAnimation >= _animations.Count)
+            {
+                _currentAnimation = 0;
+                _animationTime = 0f;
+                _animationPlaying = false;
+            }
+        }
+
         // Applies a document node's transform, visibility and morph weights to the Runtime.
         public void UpdateDocumentNode(GltfDocument document, int documentNodeId)
         {

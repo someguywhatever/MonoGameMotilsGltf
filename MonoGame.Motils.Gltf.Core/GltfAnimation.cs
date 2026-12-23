@@ -41,6 +41,9 @@ namespace MonoGame.Motils.Gltf.Core
 
         public string Interpolation { get; set; } = "LINEAR";
 
+        // Colour pointer channels: 3 for VEC3 colours, 4 for VEC4 (baseColorFactor).
+        public int ColorComponents { get; set; } = 4;
+
         // KHR_animation_pointer names the texture info; this turns it into the slot the draw code uses.
         public static string UvSlotForTextureName(string textureName)
         {
@@ -109,6 +112,16 @@ namespace MonoGame.Motils.Gltf.Core
         public float StartTime { get; set; }
         public float Duration { get; set; }
         public List<GltfAnimationChannel> Channels { get; set; } = new List<GltfAnimationChannel>();
+
+        // Index in the source file's animations array, or -1 for a clip made by AddAnimation.
+        public int SourceAnimationIndex { get; set; } = -1;
+
+        // True when a clip was changed or created. An untouched clip keeps its original
+        // JSON and bytes on save; an edited or added clip is rebuilt.
+        public bool IsEdited { get; private set; }
+        public bool IsAdded { get; internal set; }
+
+        public void MarkEdited() => IsEdited = true;
 
         public GltfPose Sample(float time, bool loop = true)
         {

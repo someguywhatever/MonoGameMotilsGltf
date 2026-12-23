@@ -53,6 +53,7 @@ namespace MonoGame.Motils.Gltf.Core
             ctx.MeshIndexMap = SaveMeshes(ctx);
             SaveNodes(ctx);
             SaveNodeReferences(ctx);
+            SaveAnimations(ctx);
             SaveScenes(ctx);
             SaveMaterials(ctx);
             SaveImages(ctx);

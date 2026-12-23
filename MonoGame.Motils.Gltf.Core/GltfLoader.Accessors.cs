@@ -848,6 +848,7 @@ namespace MonoGame.Motils.Gltf.Core
             else if (isPointer)
             {
                 int components = outputAccessor.Type == JsonGLTFAccessorType.VEC4 ? 4 : 3;
+                animChannel.ColorComponents = components;
                 int stride = components * 4;
                 int elements = isCubic ? inputCount * 3 : inputCount;
                 if (!RangeFits(outputData, outputStart, elements, stride, stride))

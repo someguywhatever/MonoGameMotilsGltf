@@ -343,6 +343,12 @@ namespace MonoGame.Motils.Gltf.Core
                 if (entry.InstanceTransforms != null) wrapper.InstanceTransforms = entry.InstanceTransforms;
             }
 
+            // Remember where each loaded clip came from, so an untouched clip keeps its
+            // original JSON on save.
+            int sourceAnimations = rootJson?["animations"] is JsonArray animationArray ? animationArray.Count : 0;
+            for (int i = 0; i < model.Animations.Count; i++)
+                model.Animations[i].SourceAnimationIndex = i < sourceAnimations ? i : -1;
+
             // Rebuild the Runtime view from the document and prove it matches the loader's view.
             document.SyncFromDocument(new List<GltfMesh>(model.Meshes));
             return document;
