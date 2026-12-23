@@ -55,6 +55,7 @@ namespace MonoGame.Motils.Gltf.Core
             SaveNodeReferences(ctx);
             SaveAnimations(ctx);
             SaveScenes(ctx);
+            SaveTextures(ctx);
             SaveMaterials(ctx);
             SaveImages(ctx);
 
@@ -205,12 +206,14 @@ namespace MonoGame.Motils.Gltf.Core
 
             if (sameMembership && mesh.Primitives.All(p => !p.IsEdited))
             {
+                JsonArray targetPrims = meshJson["primitives"] as JsonArray;
+                if (targetPrims == null) return false;
+
                 bool changed = false;
                 for (int i = 0; i < mesh.Primitives.Count; i++)
                 {
                     GltfDocumentPrimitive primitive = mesh.Primitives[i];
-                    JsonObject originalPrim = originalPrims[i] as JsonObject;
-                    if (originalPrim == null) continue;
+                    if (targetPrims[i] is not JsonObject originalPrim) continue;
 
                     int originalMaterial = ReadInt(originalPrim["material"]) ?? -1;
                     if (primitive.MaterialIndex == originalMaterial) continue;
@@ -853,21 +856,127 @@ namespace MonoGame.Motils.Gltf.Core
             ctx.JsonChanged = true;
         }
 
+        // ---- textures ----------------------------------------------------------------------
+
+        private void SaveTextures(SaveContext ctx)
+        {
+            JsonArray sourceTextures = ctx.Root["textures"] as JsonArray;
+            if (Model.Textures.Count == 0)
+            {
+                if (sourceTextures != null && sourceTextures.Count > 0)
+                {
+                    ctx.Root.Remove("textures");
+                    ctx.JsonChanged = true;
+                }
+                return;
+            }
+
+            var rebuilt = new JsonArray();
+            bool changed = false;
+            for (int i = 0; i < Model.Textures.Count; i++)
+            {
+                GltfTexture texture = Model.Textures[i];
+                if (texture == null) throw new InvalidOperationException($"Texture {i} is null.");
+                texture.Index = i;
+
+                JsonObject json = null;
+                if (texture.SourceTextureIndex >= 0 && sourceTextures != null &&
+                    texture.SourceTextureIndex < sourceTextures.Count &&
+                    sourceTextures[texture.SourceTextureIndex] is JsonObject sourceTexture)
+                    json = (JsonObject)sourceTexture.DeepClone();
+                bool added = json == null;
+                if (added) json = new JsonObject();
+                if (added || TextureChanged(texture, json))
+                {
+                    WriteTexture(json, texture);
+                    changed = true;
+                }
+                rebuilt.Add(json);
+            }
+
+            if (sourceTextures == null || sourceTextures.Count != rebuilt.Count)
+                changed = true;
+            else
+            {
+                for (int i = 0; i < Model.Textures.Count; i++)
+                    if (Model.Textures[i].SourceTextureIndex != i) { changed = true; break; }
+            }
+
+            if (changed)
+            {
+                ctx.Root["textures"] = rebuilt;
+                ctx.JsonChanged = true;
+            }
+        }
+
+        private static bool TextureChanged(GltfTexture texture, JsonObject json)
+        {
+            if (ReadString(json["name"]) != texture.Name) return true;
+            if ((ReadInt(json["source"]) ?? -1) != (texture.Source ?? -1)) return true;
+            if ((ReadInt(json["sampler"]) ?? -1) != (texture.Sampler ?? -1)) return true;
+            return false;
+        }
+
+        private static void WriteTexture(JsonObject json, GltfTexture texture)
+        {
+            if (texture.Name == null) json.Remove("name");
+            else json["name"] = texture.Name;
+            if (texture.Source.HasValue) json["source"] = texture.Source.Value;
+            else json.Remove("source");
+            if (texture.Sampler.HasValue) json["sampler"] = texture.Sampler.Value;
+            else json.Remove("sampler");
+        }
+
         // ---- materials ---------------------------------------------------------------------
 
         private void SaveMaterials(SaveContext ctx)
         {
-            JsonArray materials = ctx.Root["materials"] as JsonArray;
-            if (materials == null) return;
-
-            foreach (GltfMaterial material in Model.Materials)
+            JsonArray sourceMaterials = ctx.Root["materials"] as JsonArray;
+            if (Model.Materials.Count == 0)
             {
-                int index = material?.MaterialIndex ?? -1;
-                if (index < 0 || index >= materials.Count) continue;
-                if (materials[index] is not JsonObject json) continue;
-                if (!MaterialChanged(material, json)) continue;
+                if (sourceMaterials != null && sourceMaterials.Count > 0)
+                {
+                    ctx.Root.Remove("materials");
+                    ctx.JsonChanged = true;
+                }
+                return;
+            }
 
-                WriteMaterial(json, material);
+            var rebuilt = new JsonArray();
+            bool changed = false;
+            for (int i = 0; i < Model.Materials.Count; i++)
+            {
+                GltfMaterial material = Model.Materials[i];
+                if (material == null) throw new InvalidOperationException($"Material {i} is null.");
+                material.MaterialIndex = i;
+
+                JsonObject json = null;
+                if (material.SourceMaterialIndex >= 0 && sourceMaterials != null &&
+                    material.SourceMaterialIndex < sourceMaterials.Count &&
+                    sourceMaterials[material.SourceMaterialIndex] is JsonObject sourceMaterial)
+                    json = (JsonObject)sourceMaterial.DeepClone();
+                bool added = json == null;
+                if (added) json = new JsonObject();
+                bool force = material.SourceMaterialIndex < 0 || added;
+                if (force || MaterialChanged(material, json))
+                {
+                    WriteMaterial(json, material, force, ctx);
+                    changed = true;
+                }
+                rebuilt.Add(json);
+            }
+
+            if (sourceMaterials == null || sourceMaterials.Count != rebuilt.Count)
+                changed = true;
+            else
+            {
+                for (int i = 0; i < Model.Materials.Count; i++)
+                    if (Model.Materials[i].SourceMaterialIndex != i) { changed = true; break; }
+            }
+
+            if (changed)
+            {
+                ctx.Root["materials"] = rebuilt;
                 ctx.JsonChanged = true;
             }
         }
@@ -903,10 +1012,84 @@ namespace MonoGame.Motils.Gltf.Core
                     return true;
             }
 
+            foreach (MaterialTextureSlot slot in MaterialTextureSlots)
+            {
+                JsonObject owner = GetMaterialTextureOwner(json, slot, create: false);
+                if (TextureRefChanged(owner, slot.Property, slot.Get(material))) return true;
+            }
+
+            if (AdvancedMaterialChanged(material, json)) return true;
             return false;
         }
 
-        private static void WriteMaterial(JsonObject json, GltfMaterial material)
+        private static JsonObject GetMaterialTextureOwner(JsonObject json, MaterialTextureSlot slot, bool create)
+        {
+            if (slot.Extension != null)
+            {
+                JsonObject extensions = json["extensions"] as JsonObject;
+                if (extensions == null)
+                {
+                    if (!create) return null;
+                    extensions = new JsonObject();
+                    json["extensions"] = extensions;
+                }
+                JsonObject extension = extensions[slot.Extension] as JsonObject;
+                if (extension == null)
+                {
+                    if (!create) return null;
+                    extension = new JsonObject();
+                    extensions[slot.Extension] = extension;
+                }
+                return extension;
+            }
+
+            if (slot.Pbr)
+            {
+                JsonObject pbr = json["pbrMetallicRoughness"] as JsonObject;
+                if (pbr == null)
+                {
+                    if (!create) return null;
+                    pbr = new JsonObject();
+                    json["pbrMetallicRoughness"] = pbr;
+                }
+                return pbr;
+            }
+
+            return json;
+        }
+
+        private static bool TextureRefChanged(JsonObject owner, string property, GltfTextureRef reference)
+        {
+            JsonObject info = owner?[property] as JsonObject;
+            bool hasReference = reference != null && reference.TextureIndex >= 0;
+            if (info == null) return hasReference;
+            if (!hasReference) return true;
+            if ((ReadInt(info["index"]) ?? -1) != reference.TextureIndex) return true;
+
+            JsonObject transform = (info["extensions"] as JsonObject)?["KHR_texture_transform"] as JsonObject;
+            int textureCoordinate = ReadInt(info["texCoord"]) ?? 0;
+            int transformCoordinate = ReadInt(transform?["texCoord"]) ?? -1;
+            int effectiveCoordinate = transformCoordinate >= 0 ? transformCoordinate : textureCoordinate;
+            if (Math.Min(1, effectiveCoordinate) != Math.Min(1, reference.UvSet)) return true;
+
+            Vector2 offset = Vector2.Zero;
+            Vector2 scale = Vector2.One;
+            float rotation = 0f;
+            if (transform != null)
+            {
+                float[] offsetValues = ReadFloats(transform["offset"]);
+                if (offsetValues != null && offsetValues.Length >= 2)
+                    offset = new Vector2(offsetValues[0], offsetValues[1]);
+                float[] scaleValues = ReadFloats(transform["scale"]);
+                if (scaleValues != null && scaleValues.Length >= 2)
+                    scale = new Vector2(scaleValues[0], scaleValues[1]);
+                rotation = ReadFloat(transform["rotation"]) ?? 0f;
+            }
+            GltfTextureUvTransform value = reference.UvTransform;
+            return offset != value.Offset || scale != value.Scale || rotation != value.Rotation;
+        }
+
+        private static void WriteMaterial(JsonObject json, GltfMaterial material, bool writeAllTextures, SaveContext ctx)
         {
             if (material.Name == null) json.Remove("name");
             else json["name"] = material.Name;
@@ -928,6 +1111,417 @@ namespace MonoGame.Motils.Gltf.Core
             bool hasEmissiveStrength = (json["extensions"] as JsonObject)?["KHR_materials_emissive_strength"] != null;
             if (!hasEmissiveStrength)
                 json["emissiveFactor"] = FloatArray(new[] { material.EmissiveColor.X, material.EmissiveColor.Y, material.EmissiveColor.Z });
+
+            foreach (MaterialTextureSlot slot in MaterialTextureSlots)
+            {
+                GltfTextureRef reference = slot.Get(material);
+                JsonObject owner = GetMaterialTextureOwner(json, slot, create: false);
+                if (!writeAllTextures && !TextureRefChanged(owner, slot.Property, reference)) continue;
+
+                bool hasReference = reference != null && reference.TextureIndex >= 0;
+                if (!hasReference)
+                {
+                    if (owner != null) owner.Remove(slot.Property);
+                    continue;
+                }
+
+                owner = GetMaterialTextureOwner(json, slot, create: true);
+                WriteTextureRef(owner, slot.Property, reference);
+            }
+
+            WriteAdvancedMaterialExtensions(json, material, ctx);
+        }
+
+        private static float Clamp01(float value) => Math.Clamp(value, 0f, 1f);
+
+        private static JsonObject MaterialExtension(JsonObject json, string name) =>
+            (json["extensions"] as JsonObject)?[name] as JsonObject;
+
+        private static float ExtensionNumber(JsonObject extension, string property, float fallback)
+        {
+            if (extension != null && extension[property] is JsonValue value && value.TryGetValue(out float number))
+                return number;
+            return fallback;
+        }
+
+        private static Vector3 ExtensionColor(JsonObject extension, string property, Vector3 fallback, float max = 1f)
+        {
+            float[] values = ReadFloats(extension?[property]);
+            if (values == null || values.Length < 3) return fallback;
+            return new Vector3(
+                Math.Clamp(values[0], 0f, max),
+                Math.Clamp(values[1], 0f, max),
+                Math.Clamp(values[2], 0f, max));
+        }
+
+        private static Vector4 ExtensionColor4(JsonObject extension, string property, Vector4 fallback, float max = 1f)
+        {
+            float[] values = ReadFloats(extension?[property]);
+            if (values == null || values.Length < 3) return fallback;
+            return new Vector4(
+                Math.Clamp(values[0], 0f, max),
+                Math.Clamp(values[1], 0f, max),
+                Math.Clamp(values[2], 0f, max),
+                values.Length >= 4 ? Math.Clamp(values[3], 0f, max) : fallback.W);
+        }
+
+        private static float EffectiveTransmission(JsonObject extension) =>
+            extension == null ? 0f : Clamp01(ExtensionNumber(extension, "transmissionFactor", 1f));
+
+        private static float EffectiveThickness(JsonObject extension) =>
+            extension == null ? 0f : MathF.Max(ExtensionNumber(extension, "thicknessFactor", 0f), 0f);
+
+        private static Vector3 EffectiveAttenuationColor(JsonObject extension) =>
+            extension == null ? Vector3.One : ExtensionColor(extension, "attenuationColor", Vector3.One);
+
+        private static float EffectiveAttenuationDistance(JsonObject extension)
+        {
+            if (extension == null) return 0f;
+            float value = ExtensionNumber(extension, "attenuationDistance", 0f);
+            return value > 0f && !float.IsInfinity(value) ? value : 0f;
+        }
+
+        private static Vector3 EffectiveVolumeScatter(JsonObject extension) =>
+            extension == null ? Vector3.Zero : ExtensionColor(extension, "multiscatterColorFactor", Vector3.One);
+
+        private static float EffectiveClearcoatFactor(JsonObject extension) =>
+            extension == null ? 0f : Clamp01(ExtensionNumber(extension, "clearcoatFactor", 0f));
+
+        private static float EffectiveClearcoatRoughness(JsonObject extension) =>
+            extension == null ? 0f : Clamp01(ExtensionNumber(extension, "clearcoatRoughnessFactor", 0f));
+
+        private static Vector3 EffectiveSheenColor(JsonObject extension) =>
+            extension == null ? Vector3.Zero : ExtensionColor(extension, "sheenColorFactor", Vector3.Zero);
+
+        private static float EffectiveSheenRoughness(JsonObject extension) =>
+            extension == null ? 0f : Clamp01(ExtensionNumber(extension, "sheenRoughnessFactor", 0f));
+
+        private static float EffectiveIridescenceFactor(JsonObject extension) =>
+            extension == null ? 0f : Clamp01(ExtensionNumber(extension, "iridescenceFactor", 0f));
+
+        private static float EffectiveIridescenceIor(JsonObject extension) =>
+            extension == null ? 1.3f : MathF.Max(ExtensionNumber(extension, "iridescenceIor", 1.3f), 1f);
+
+        private static float EffectiveIridescenceThicknessMin(JsonObject extension) =>
+            extension == null ? 100f : MathF.Max(ExtensionNumber(extension, "iridescenceThicknessMinimum", 100f), 0f);
+
+        private static float EffectiveIridescenceThicknessMax(JsonObject extension) =>
+            extension == null ? 400f : MathF.Max(ExtensionNumber(extension, "iridescenceThicknessMaximum", 400f), 0f);
+
+        private static float EffectiveAnisotropyStrength(JsonObject extension) =>
+            extension == null ? 0f : Clamp01(ExtensionNumber(extension, "anisotropyStrength", 0f));
+
+        private static float EffectiveAnisotropyRotation(JsonObject extension) =>
+            extension == null ? 0f : ExtensionNumber(extension, "anisotropyRotation", 0f);
+
+        private static float EffectiveIor(JsonObject extension) =>
+            extension == null ? 1.5f : MathF.Max(ExtensionNumber(extension, "ior", 1.5f), 1f);
+
+        private static float EffectiveDispersion(JsonObject extension) =>
+            extension == null ? 0f : MathF.Max(ExtensionNumber(extension, "dispersion", 0f), 0f);
+
+        private static float EffectiveSpecularWeight(JsonObject extension) =>
+            extension == null ? 1f : Clamp01(ExtensionNumber(extension, "specularFactor", 1f));
+
+        private static Vector3 EffectiveSpecularColor(JsonObject extension) =>
+            extension == null ? Vector3.One : ExtensionColor(extension, "specularColorFactor", Vector3.One, 1000f);
+
+        private static float EffectiveDiffuseTransmissionFactor(JsonObject extension) =>
+            extension == null ? 0f : Clamp01(ExtensionNumber(extension, "diffuseTransmissionFactor", 0f));
+
+        private static Vector3 EffectiveDiffuseTransmissionColor(JsonObject extension) =>
+            extension == null ? Vector3.One : ExtensionColor(extension, "diffuseTransmissionColorFactor", Vector3.One);
+
+        private static Vector4 EffectiveSpecGlossDiffuse(JsonObject extension) =>
+            extension == null ? Vector4.One : ExtensionColor4(extension, "diffuseFactor", Vector4.One);
+
+        private static Vector3 EffectiveSpecGlossSpecular(JsonObject extension) =>
+            extension == null ? Vector3.One : ExtensionColor(extension, "specularFactor", Vector3.One);
+
+        private static float EffectiveSpecGlossGlossiness(JsonObject extension) =>
+            extension == null ? 1f : Clamp01(ExtensionNumber(extension, "glossinessFactor", 1f));
+
+        private static bool AdvancedMaterialChanged(GltfMaterial material, JsonObject json)
+        {
+            JsonObject extension = MaterialExtension(json, "KHR_materials_transmission");
+            if (EffectiveTransmission(extension) != material.TransmissionFactor) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_volume");
+            if (EffectiveThickness(extension) != material.Thickness ||
+                EffectiveAttenuationColor(extension) != material.AttenuationColor ||
+                EffectiveAttenuationDistance(extension) != material.AttenuationDistance) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_volume_scatter");
+            if (EffectiveVolumeScatter(extension) != material.MultiscatterColor) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_clearcoat");
+            if (EffectiveClearcoatFactor(extension) != material.ClearcoatFactor ||
+                EffectiveClearcoatRoughness(extension) != material.ClearcoatRoughnessFactor) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_sheen");
+            if (EffectiveSheenColor(extension) != material.SheenColor ||
+                EffectiveSheenRoughness(extension) != material.SheenRoughnessFactor) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_iridescence");
+            if (EffectiveIridescenceFactor(extension) != material.IridescenceFactor ||
+                EffectiveIridescenceIor(extension) != material.IridescenceIor ||
+                EffectiveIridescenceThicknessMin(extension) != material.IridescenceThicknessMinimum ||
+                EffectiveIridescenceThicknessMax(extension) != material.IridescenceThicknessMaximum) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_anisotropy");
+            if (EffectiveAnisotropyStrength(extension) != material.AnisotropyStrength ||
+                EffectiveAnisotropyRotation(extension) != material.AnisotropyRotation) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_ior");
+            if (EffectiveIor(extension) != material.TransmissionIor) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_dispersion");
+            if (EffectiveDispersion(extension) != material.Dispersion) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_specular");
+            if (EffectiveSpecularWeight(extension) != material.SpecularWeight ||
+                EffectiveSpecularColor(extension) != material.SpecularColorFactor) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_diffuse_transmission");
+            if (EffectiveDiffuseTransmissionFactor(extension) != material.DiffuseTransmissionFactor ||
+                EffectiveDiffuseTransmissionColor(extension) != material.DiffuseTransmissionColor) return true;
+
+            extension = MaterialExtension(json, "KHR_materials_pbrSpecularGlossiness");
+            bool hasSpecGloss = extension != null;
+            if (hasSpecGloss != material.SpecGlossActive) return true;
+            if (hasSpecGloss &&
+                (EffectiveSpecGlossDiffuse(extension) != material.SpecGlossDiffuseFactor ||
+                 EffectiveSpecGlossSpecular(extension) != material.SpecGlossSpecularFactor ||
+                 EffectiveSpecGlossGlossiness(extension) != material.SpecGlossGlossiness)) return true;
+
+            bool hasUnlit = MaterialExtension(json, "KHR_materials_unlit") != null;
+            if (hasUnlit != material.IsUnlit) return true;
+            return false;
+        }
+
+        private static void EnsureExtensionUsed(SaveContext ctx, string extensionName)
+        {
+            if (ctx?.Root == null) return;
+            if (ctx.Root["extensionsUsed"] is not JsonArray used)
+            {
+                used = new JsonArray();
+                ctx.Root["extensionsUsed"] = used;
+            }
+            for (int i = 0; i < used.Count; i++)
+                if (ReadString(used[i]) == extensionName) return;
+            used.Add(extensionName);
+            ctx.JsonChanged = true;
+        }
+
+        private static JsonObject EnsureMaterialExtension(JsonObject json, string extensionName, SaveContext ctx)
+        {
+            if (json["extensions"] is not JsonObject extensions)
+            {
+                extensions = new JsonObject();
+                json["extensions"] = extensions;
+            }
+            if (extensions[extensionName] is not JsonObject extension)
+            {
+                extension = new JsonObject();
+                extensions[extensionName] = extension;
+            }
+            EnsureExtensionUsed(ctx, extensionName);
+            return extension;
+        }
+
+        private static void WriteAdvancedMaterialExtensions(JsonObject json, GltfMaterial material, SaveContext ctx)
+        {
+            JsonObject extension = MaterialExtension(json, "KHR_materials_transmission");
+            if (EffectiveTransmission(extension) != material.TransmissionFactor)
+                EnsureMaterialExtension(json, "KHR_materials_transmission", ctx)["transmissionFactor"] = material.TransmissionFactor;
+
+            extension = MaterialExtension(json, "KHR_materials_volume");
+            bool thicknessChanged = EffectiveThickness(extension) != material.Thickness;
+            bool attenuationColorChanged = EffectiveAttenuationColor(extension) != material.AttenuationColor;
+            bool attenuationDistanceChanged = EffectiveAttenuationDistance(extension) != material.AttenuationDistance;
+            if (thicknessChanged || attenuationColorChanged || attenuationDistanceChanged)
+            {
+                JsonObject target = EnsureMaterialExtension(json, "KHR_materials_volume", ctx);
+                if (thicknessChanged) target["thicknessFactor"] = material.Thickness;
+                if (attenuationColorChanged)
+                    target["attenuationColor"] = FloatArray(new[]
+                    { material.AttenuationColor.X, material.AttenuationColor.Y, material.AttenuationColor.Z });
+                if (attenuationDistanceChanged) target["attenuationDistance"] = material.AttenuationDistance;
+            }
+
+            extension = MaterialExtension(json, "KHR_materials_volume_scatter");
+            if (EffectiveVolumeScatter(extension) != material.MultiscatterColor)
+                EnsureMaterialExtension(json, "KHR_materials_volume_scatter", ctx)["multiscatterColorFactor"] =
+                    FloatArray(new[] { material.MultiscatterColor.X, material.MultiscatterColor.Y, material.MultiscatterColor.Z });
+
+            extension = MaterialExtension(json, "KHR_materials_clearcoat");
+            bool clearcoatChanged = EffectiveClearcoatFactor(extension) != material.ClearcoatFactor;
+            bool clearcoatRoughnessChanged = EffectiveClearcoatRoughness(extension) != material.ClearcoatRoughnessFactor;
+            if (clearcoatChanged || clearcoatRoughnessChanged)
+            {
+                JsonObject target = EnsureMaterialExtension(json, "KHR_materials_clearcoat", ctx);
+                if (clearcoatChanged) target["clearcoatFactor"] = material.ClearcoatFactor;
+                if (clearcoatRoughnessChanged) target["clearcoatRoughnessFactor"] = material.ClearcoatRoughnessFactor;
+            }
+
+            extension = MaterialExtension(json, "KHR_materials_sheen");
+            bool sheenColorChanged = EffectiveSheenColor(extension) != material.SheenColor;
+            bool sheenRoughnessChanged = EffectiveSheenRoughness(extension) != material.SheenRoughnessFactor;
+            if (sheenColorChanged || sheenRoughnessChanged)
+            {
+                JsonObject target = EnsureMaterialExtension(json, "KHR_materials_sheen", ctx);
+                if (sheenColorChanged)
+                    target["sheenColorFactor"] = FloatArray(new[]
+                    { material.SheenColor.X, material.SheenColor.Y, material.SheenColor.Z });
+                if (sheenRoughnessChanged) target["sheenRoughnessFactor"] = material.SheenRoughnessFactor;
+            }
+
+            extension = MaterialExtension(json, "KHR_materials_iridescence");
+            bool irFactorChanged = EffectiveIridescenceFactor(extension) != material.IridescenceFactor;
+            bool irIorChanged = EffectiveIridescenceIor(extension) != material.IridescenceIor;
+            bool irMinChanged = EffectiveIridescenceThicknessMin(extension) != material.IridescenceThicknessMinimum;
+            bool irMaxChanged = EffectiveIridescenceThicknessMax(extension) != material.IridescenceThicknessMaximum;
+            if (irFactorChanged || irIorChanged || irMinChanged || irMaxChanged)
+            {
+                JsonObject target = EnsureMaterialExtension(json, "KHR_materials_iridescence", ctx);
+                if (irFactorChanged) target["iridescenceFactor"] = material.IridescenceFactor;
+                if (irIorChanged) target["iridescenceIor"] = material.IridescenceIor;
+                if (irMinChanged) target["iridescenceThicknessMinimum"] = material.IridescenceThicknessMinimum;
+                if (irMaxChanged) target["iridescenceThicknessMaximum"] = material.IridescenceThicknessMaximum;
+            }
+
+            extension = MaterialExtension(json, "KHR_materials_anisotropy");
+            bool anisotropyStrengthChanged = EffectiveAnisotropyStrength(extension) != material.AnisotropyStrength;
+            bool anisotropyRotationChanged = EffectiveAnisotropyRotation(extension) != material.AnisotropyRotation;
+            if (anisotropyStrengthChanged || anisotropyRotationChanged)
+            {
+                JsonObject target = EnsureMaterialExtension(json, "KHR_materials_anisotropy", ctx);
+                if (anisotropyStrengthChanged) target["anisotropyStrength"] = material.AnisotropyStrength;
+                if (anisotropyRotationChanged) target["anisotropyRotation"] = material.AnisotropyRotation;
+            }
+
+            extension = MaterialExtension(json, "KHR_materials_ior");
+            if (EffectiveIor(extension) != material.TransmissionIor)
+                EnsureMaterialExtension(json, "KHR_materials_ior", ctx)["ior"] = material.TransmissionIor;
+
+            extension = MaterialExtension(json, "KHR_materials_dispersion");
+            if (EffectiveDispersion(extension) != material.Dispersion)
+                EnsureMaterialExtension(json, "KHR_materials_dispersion", ctx)["dispersion"] = material.Dispersion;
+
+            extension = MaterialExtension(json, "KHR_materials_specular");
+            bool specularWeightChanged = EffectiveSpecularWeight(extension) != material.SpecularWeight;
+            bool specularColorChanged = EffectiveSpecularColor(extension) != material.SpecularColorFactor;
+            if (specularWeightChanged || specularColorChanged)
+            {
+                JsonObject target = EnsureMaterialExtension(json, "KHR_materials_specular", ctx);
+                if (specularWeightChanged) target["specularFactor"] = material.SpecularWeight;
+                if (specularColorChanged)
+                    target["specularColorFactor"] = FloatArray(new[]
+                    { material.SpecularColorFactor.X, material.SpecularColorFactor.Y, material.SpecularColorFactor.Z });
+            }
+
+            extension = MaterialExtension(json, "KHR_materials_diffuse_transmission");
+            bool diffuseFactorChanged = EffectiveDiffuseTransmissionFactor(extension) != material.DiffuseTransmissionFactor;
+            bool diffuseColorChanged = EffectiveDiffuseTransmissionColor(extension) != material.DiffuseTransmissionColor;
+            if (diffuseFactorChanged || diffuseColorChanged)
+            {
+                JsonObject target = EnsureMaterialExtension(json, "KHR_materials_diffuse_transmission", ctx);
+                if (diffuseFactorChanged) target["diffuseTransmissionFactor"] = material.DiffuseTransmissionFactor;
+                if (diffuseColorChanged)
+                    target["diffuseTransmissionColorFactor"] = FloatArray(new[]
+                    { material.DiffuseTransmissionColor.X, material.DiffuseTransmissionColor.Y, material.DiffuseTransmissionColor.Z });
+            }
+
+            extension = MaterialExtension(json, "KHR_materials_pbrSpecularGlossiness");
+            bool hasSpecGloss = extension != null;
+            if (hasSpecGloss || material.SpecGlossActive)
+            {
+                bool createSpecGloss = !hasSpecGloss;
+                bool diffuseChanged = EffectiveSpecGlossDiffuse(extension) != material.SpecGlossDiffuseFactor;
+                bool specularChanged = EffectiveSpecGlossSpecular(extension) != material.SpecGlossSpecularFactor;
+                bool glossinessChanged = EffectiveSpecGlossGlossiness(extension) != material.SpecGlossGlossiness;
+                if (createSpecGloss || diffuseChanged || specularChanged || glossinessChanged)
+                {
+                    JsonObject target = EnsureMaterialExtension(json, "KHR_materials_pbrSpecularGlossiness", ctx);
+                    if (createSpecGloss || diffuseChanged)
+                        target["diffuseFactor"] = FloatArray(new[]
+                        {
+                            material.SpecGlossDiffuseFactor.X, material.SpecGlossDiffuseFactor.Y,
+                            material.SpecGlossDiffuseFactor.Z, material.SpecGlossDiffuseFactor.W
+                        });
+                    if (createSpecGloss || specularChanged)
+                        target["specularFactor"] = FloatArray(new[]
+                        {
+                            material.SpecGlossSpecularFactor.X, material.SpecGlossSpecularFactor.Y,
+                            material.SpecGlossSpecularFactor.Z
+                        });
+                    if (createSpecGloss || glossinessChanged)
+                        target["glossinessFactor"] = material.SpecGlossGlossiness;
+                }
+            }
+
+            bool hasUnlit = MaterialExtension(json, "KHR_materials_unlit") != null;
+            if (hasUnlit != material.IsUnlit)
+            {
+                if (material.IsUnlit)
+                {
+                    EnsureMaterialExtension(json, "KHR_materials_unlit", ctx);
+                }
+                else if (json["extensions"] is JsonObject extensions)
+                {
+                    extensions.Remove("KHR_materials_unlit");
+                    if (extensions.Count == 0) json.Remove("extensions");
+                }
+            }
+        }
+
+        private static void WriteTextureRef(JsonObject owner, string property, GltfTextureRef reference)
+        {
+            if (owner[property] is not JsonObject info)
+            {
+                info = new JsonObject();
+                owner[property] = info;
+            }
+            info["index"] = reference.TextureIndex;
+            if (reference.UvSet != 0) info["texCoord"] = reference.UvSet;
+            else info.Remove("texCoord");
+
+            JsonObject extensions = info["extensions"] as JsonObject;
+            JsonObject transform = extensions?["KHR_texture_transform"] as JsonObject;
+            GltfTextureUvTransform value = reference.UvTransform;
+            if (value.IsIdentity)
+            {
+                if (transform != null)
+                {
+                    transform.Remove("offset");
+                    transform.Remove("scale");
+                    transform.Remove("rotation");
+                    transform.Remove("texCoord");
+                    if (transform.Count == 0) extensions.Remove("KHR_texture_transform");
+                }
+                if (extensions != null && extensions.Count == 0) info.Remove("extensions");
+                return;
+            }
+
+            if (extensions == null)
+            {
+                extensions = new JsonObject();
+                info["extensions"] = extensions;
+            }
+            if (transform == null)
+            {
+                transform = new JsonObject();
+                extensions["KHR_texture_transform"] = transform;
+            }
+            transform.Remove("texCoord");
+            if (value.Offset != Vector2.Zero)
+                transform["offset"] = FloatArray(new[] { value.Offset.X, value.Offset.Y });
+            else transform.Remove("offset");
+            if (value.Scale != Vector2.One)
+                transform["scale"] = FloatArray(new[] { value.Scale.X, value.Scale.Y });
+            else transform.Remove("scale");
+            if (value.Rotation != 0f) transform["rotation"] = value.Rotation;
+            else transform.Remove("rotation");
         }
 
         // ---- images ------------------------------------------------------------------------

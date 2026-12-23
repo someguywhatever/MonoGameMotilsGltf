@@ -4,22 +4,31 @@ using MonoGame.Motils.Gltf.Core;
 
 namespace MonoGame.Motils.Gltf.ModelLab.Generators
 {
-    // RigSkinTest.glb: a small skinned model for CPU skinning tests. It has a two-joint
-    // chain (JointRoot and TipJoint), one vertical panel with weights to both joints and
-    // one clip, Bend, that rotates the tip joint around Z.
+    // RigSkinTest.glb: a small skinned model for CPU and GPU skinning tests. It has a
+    // two-joint chain (JointRoot and TipJoint), one vertical panel with weights to both
+    // joints, base color and normal textures, one morph target and two clips: Bend rotates
+    // the tip joint around Z, Lift moves it up one unit.
     public static class RigSkinTestGenerator
     {
         public const string ClipName = "Bend";
+        public const string LiftClipName = "Lift";
 
         public static GlbModelBuilder Build()
         {
             var b = new GlbModelBuilder("RigSkinTest", "MonoGame.Motils.Gltf.ModelLab RigSkinTestGenerator");
 
+            int imgBase = b.AddImage("RigBaseColor", PngWriter.CreateTestPattern(64));
+            int imgNormal = b.AddImage("RigNormal", PngWriter.CreateNormalMap(64));
+            int texBase = b.AddTexture("RigBaseColorTex", imgBase);
+            int texNormal = b.AddTexture("RigNormalTex", imgNormal);
+
             int material = b.AddMaterial("Rig_Skin", m =>
             {
-                m.PbrMetallicRoughness.BaseColorFactor = new[] { 0.35f, 0.70f, 0.85f, 1f };
+                m.PbrMetallicRoughness.BaseColorFactor = new[] { 0.55f, 0.75f, 0.85f, 1f };
                 m.PbrMetallicRoughness.MetallicFactor = 0.05f;
                 m.PbrMetallicRoughness.RoughnessFactor = 0.55f;
+                m.PbrMetallicRoughness.BaseColorTexture = new JsonGLTFMaterialTextureInfo { Index = texBase };
+                m.NormalTexture = new JsonGLTFMaterialTextureInfo { Index = texNormal };
                 m.DoubleSided = true;
             });
 
@@ -50,7 +59,11 @@ namespace MonoGame.Motils.Gltf.ModelLab.Generators
                 new Vector4(0.5f, 0.5f, 0f, 0f), new Vector4(0.5f, 0.5f, 0f, 0f),
                 new Vector4(1f, 0f, 0f, 0f), new Vector4(1f, 0f, 0f, 0f)
             };
-            int panelMesh = b.AddMesh("RigPanel", material, mesh, jointIndices: joints, weights: weights);
+            // One morph target moves the top right vertex forward along Z; default weight is 0.
+            Vector3[] morphDelta = new Vector3[6];
+            morphDelta[5] = new Vector3(0f, 0f, 0.4f);
+            int panelMesh = b.AddMesh("RigPanel", material, mesh,
+                morphDeltas: new[] { morphDelta }, jointIndices: joints, weights: weights);
 
             // RigRoot (scene root) holds the joint chain and the skinned mesh node. The mesh
             // node has a nonzero translation so tests can prove skinning ignores it.
@@ -79,6 +92,22 @@ namespace MonoGame.Motils.Gltf.ModelLab.Generators
                 },
                 Components = 4,
                 ValueType = JsonGLTFAccessorType.VEC4
+            });
+
+            // Lift moves the tip joint from y=1 to y=2 at t = 0.5 and back to rest at t = 1.
+            b.AddAnimation(LiftClipName, new AnimationChannel
+            {
+                Node = tipJoint,
+                Path = "translation",
+                Times = new[] { 0f, 0.5f, 1f },
+                Values = new[]
+                {
+                    0f, 1f, 0f,
+                    0f, 2f, 0f,
+                    0f, 1f, 0f
+                },
+                Components = 3,
+                ValueType = JsonGLTFAccessorType.VEC3
             });
 
             return b;

@@ -20,6 +20,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Runtime_UpdateNode_CopiesTransformVisibilityAndWorld", UpdateNodeCopies);
             Harness.Run("Runtime_UpdateMaterial_ReappliesEveryMeshWithIndex", UpdateMaterialReapplies);
             Harness.Run("Runtime_UpdateGeometry_ReplacesArraysAndMorphs", UpdateGeometryReplaces);
+            Harness.Run("Runtime_RemoveMesh_ReindexesAndKeepsOthers", RemoveMeshReindexes);
             Harness.Run("Runtime_UpdateGeometry_RejectsMissingHook", UpdateGeometryNeedsHook);
             Harness.Run("Runtime_UpdateImage_CallsHookAndRefreshes", UpdateImageCallsHook);
             Harness.Run("Runtime_ActorUpdate_FlushesQueueFirst", ActorUpdateFlushes);
@@ -170,6 +171,25 @@ namespace MonoGame.Motils.Gltf.Tests
             bool threw = false;
             try { model.UpdateGeometry(null, coreVertices, indices, null); } catch (ArgumentNullException) { threw = true; }
             Assert.True(threw, "null mesh is rejected");
+        }
+
+        private static void RemoveMeshReindexes()
+        {
+            var model = new RuntimeModel("remove-mesh");
+            var first = new RuntimeMesh { Name = "First" };
+            var second = new RuntimeMesh { Name = "Second" };
+            model.AddMesh(first);
+            model.AddMesh(second);
+
+            Assert.True(model.RemoveMesh(first), "RemoveMesh reports true for a mesh in the model");
+            Assert.Equal(1, model.Meshes.Count, "mesh count after remove");
+            Assert.True(ReferenceEquals(second, model.Meshes[0]), "remaining mesh is kept");
+            Assert.Equal(0, model.Meshes[0].MeshIndex, "remaining mesh is renumbered");
+            Assert.True(!model.RemoveMesh(first), "removing a missing mesh returns false");
+
+            bool threw = false;
+            try { model.RemoveMesh(null); } catch (ArgumentNullException) { threw = true; }
+            Assert.True(threw, "RemoveMesh rejects null");
         }
 
         private static void UpdateGeometryNeedsHook()

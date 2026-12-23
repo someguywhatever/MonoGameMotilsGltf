@@ -31,6 +31,9 @@ redesign. Update this file when a rule changes; do not delete it.
 11. Only `ShowcaseDemo03.glb` ships. Experimental branches and debug shaders stay
     deferred.
 12. The old editor project is reference only. Do not edit it.
+13. Any mouse or keyboard input the AI sends must use a fake (virtual) mouse and
+    keyboard. It must not use the user's real mouse or keyboard, so it does not
+    interfere with the user.
 
 ## Phases
 
@@ -138,8 +141,9 @@ skipped), skeleton joint chain with non-joint gap and actor placement, morph lin
 moved vertices, option switches, selection hit copy and actor bounds, hierarchy text,
 mesh/material/texture/animation reports.
 
-Not yet covered: the GPU overlay draw (`BasicEffect` lines), a text font pass, and a
-visual proof in a demo app. Selected subsets of geometry still use the existing
+The GPU proof demo draws the overlay (`BasicEffect` lines) on OpenGL, Vulkan and DX12;
+selection and full overlay snapshots are part of the GPU proof result below. Still not
+covered: a text font pass. Selected subsets of geometry still use the existing
 `GltfRenderer.DrawPrepared`; the overlay adds highlights but no new render mode.
 
 ## Phase 5 result
@@ -150,7 +154,8 @@ Camera:
   orbit camera keeps the same framing height at the target for both modes.
 - `GltfFreeCamera` adds a free-flying camera: position, yaw, pitch, perspective and
   orthographic modes, `Move(right, up, forward)`, `Look(dx, dy)`, `Zoom(wheel)`,
-  `Frame(bounds, aspect)` and `Update` (W/S/A/D, Space, LeftControl, mouse look, wheel).
+  `Frame(bounds, aspect)` and `Update` (W/S/A/D, Space, LeftControl, `P` toggles
+  perspective/orthographic on a new press, mouse look, wheel).
 - `GltfCameraMath` (`GltfProjectionMode` enum in the same file) gives the shared
   conversions: `TryWorldToScreen` (false behind the camera), `ScreenToWorld(screen,
   depth)` and `ScreenPointToRay`. Depth is [0, 1] from the near plane to the far plane.
@@ -170,16 +175,20 @@ Picking:
   world matrix. Vertex positions use the current runtime arrays, so morph weights
   apply. Ray/triangle test is two-sided Moller-Trumbore.
 
-Covered by CPU-only tests (21 new): default camera perspective and orthographic
+Covered by CPU-only tests (22 new): default camera perspective and orthographic
 projection, world/screen round trips in both modes, behind-camera rejection, screen
-ray equals camera forward, free camera move/look/clamp/frame/zoom, quad triangle hit,
-miss, bounds vs triangle, transformed (moved, rotated, scaled) actor, instanced copies,
-nearest of two actors with one shared model, hidden skip and include, actor filter,
-bounds-only, skinned path, and a screen pixel pick through the default camera.
+ray equals camera forward, free camera move/look/clamp/frame/zoom, free camera `P`
+projection toggle, quad triangle hit, miss, bounds vs triangle, transformed (moved,
+rotated, scaled) actor, instanced copies, nearest of two actors with one shared model,
+hidden skip and include, actor filter, bounds-only, skinned path, and a screen pixel
+pick through the default camera.
 
-Not yet covered: a GPU proof demo with visual selection, and input handling on a real
-window. Picking has no acceleration structure; every triangle of every tested copy is
-checked. Back faces are always hit.
+The GPU proof demo covers visual selection and live window input through a fake mouse
+and keyboard (no real desktop input): orbit drag through `GltfRuntime.Update`, free
+camera movement keys, perspective/orthographic `P` toggle, and mouse picking.
+
+Picking has no acceleration structure; every triangle of every tested copy is checked.
+Back faces are always hit.
 
 ## Phase 4 result
 
@@ -207,8 +216,8 @@ the loader borrow from it through `GltfResourcePool`:
 
 Covered by CPU-only tests: table sharing, last-use dispose, `DisposeAll`, release by
 value, content key and geometry key equality, pool constructor check, clone ownership,
-release without a pool. Not yet covered by a GPU proof: real texture and buffer sharing
-on a device. That proof belongs with the GPU proof demo.
+release without a pool. The GPU proof demo checks real texture and buffer sharing and
+release on the device on all three backends.
 
 ## Phase 3 result
 
@@ -231,6 +240,8 @@ Runtime update APIs in `RuntimeModel.Updates.cs`:
   new GPU buffer pair on the device, applies morph weights, releases the old pair when
   no other mesh uses it.
 - `PruneGeometryBuffers()`: releases unused GPU geometry buffers.
+- `AddMesh(mesh)` and `RemoveMesh(mesh)`: AddMesh appends a runtime mesh; RemoveMesh
+  removes it, renumbers later meshes and prunes GPU geometry buffers that no mesh uses.
 - `MeshesForDocument(meshId, primitiveId, nodeId)`: finds runtime mesh instances by
   document id. `RuntimeMesh` now carries `DocumentNodeId`, `DocumentMeshId` and
   `DocumentPrimitiveId`.
@@ -240,14 +251,20 @@ builds. A hand-built `RuntimeModel` throws a clear error when a hook is missing.
 
 Covered by CPU-only tests (no GraphicsDevice): queue order and drain, node copy,
 material and image hook dispatch, geometry and morph array replacement, actor flush.
-Not yet covered by a GPU proof: real buffer upload, texture decode and old-resource
-release on a device. That proof belongs with the GPU proof demo.
+The GPU proof demo checks real buffer upload, texture decode and old-resource release on
+the device on all three backends.
 
 ## Phase 2 result
 
 `GltfDocument.Save.cs` adds the lossless GLB save: `SaveGlb(path)`, `Save(stream)`,
 `ToGlbBytes()` and `CreateNew(name)`. `SetImageData` and `AddImage` take encoded PNG
 or JPEG bytes from the caller; Core checks the magic bytes and mime only.
+`GltfDocument.Materials.cs` adds `AddMaterial(name)`, `RemoveMaterial(index)`,
+`AssignMaterial(primitiveId, materialIndex)`, `AddTexture(imageIndex, name, sampler)`
+and `RemoveTexture(index)`. Removing a used material or texture is rejected. Later
+materials, textures, primitive material indices and material texture references shift
+down. Added entries keep `SourceMaterialIndex` / `SourceTextureIndex = -1` so the save
+can reuse untouched source JSON by original position.
 
 What the save does:
 
@@ -255,7 +272,16 @@ What the save does:
 - Node transform, visibility, name, skin, children, morph weights: only the changed
   node object is rewritten. Untouched nodes keep their original JSON text. The BIN
   chunk is untouched.
-- Material edit: only the changed material object is rewritten.
+- Material edit: only the changed material object is rewritten. Material texture
+  references (core and extension maps) are compared and written when changed, removed
+  when cleared, and keep `texCoord` and `KHR_texture_transform`. Added materials and
+  textures are appended to their JSON arrays. Assigning a material to an unchanged
+  primitive patches a clone of the source primitive JSON.
+- Advanced material factors: edited extension factors are compared semantically and
+  written to their extension objects: transmission, volume, volume scatter, clearcoat,
+  sheen, iridescence, anisotropy, IOR, dispersion, specular, diffuse transmission and
+  specular-glossiness. New extensions add their names to `extensionsUsed`. Unlit
+  presence is also kept in sync. Untouched extensions keep their original JSON.
 - Edited primitive (`MarkEdited`): new accessors and bufferViews are appended to the
   BIN chunk. Original BIN bytes stay as the prefix. Other primitives keep their JSON.
 - `MakeUniqueMesh`, `AddMesh`, `AddPrimitive`, `AddNode`: new JSON objects are added;
@@ -297,7 +323,11 @@ Document operations: `AddNode`, `SetParent`, `RemoveNode`, `AttachMesh`, `Detach
 `DocumentPrimitiveId`.
 
 Rules applied in Phase 1: mesh edits are shared by all users; morph weights, transform
-and visibility stay per node; `MakeUniqueMesh` copies on request; node removal reparents
+and visibility stay per node; `SetParent` keeps the node world position, orientation and
+scale by default (`preserveWorldTransform = false` keeps the old local transform);
+node removal moves children up and keeps their world transforms. The preserved local
+matrix is written as TRS when it can be decomposed, otherwise it keeps the local matrix;
+`MakeUniqueMesh` copies on request; node removal reparents
 children, renumbers nodes and remaps or disables animation channels.
 
 ## GPU proof result
@@ -331,12 +361,100 @@ document model. They write `proof.log` and run the same checks on the real devic
 - Resource release: disposing actor A leaves shared resources alive for actor B;
   disposing actor B frees all 3 textures and 62 geometry pairs.
 - Skinned fixture: the proof loads `RigSkinTest.glb` (1 skin, 2 bones, skinned
-  `RigPanel`), renders the rest frame, edits `TipJoint` to local y=2 through
+  `RigPanel` with a morph target, base color texture and normal map), renders the rest frame, edits `TipJoint` to local y=2 through
   `UpdateDocumentNode`, checks the tip bone matrix (`M42=1`), the posed skinned top
   vertex (`model y=3`), and that the posed mesh still hits the same ray as before
   (rest misses, posed hits triangle 2 at world `(0.2, 1.2, 0)`). It captures
   `06_skinned_pose.png`; the joint move changes 75615 (OpenGL), 75614 (Vulkan) and
   75613 (DX12) pixels on the skinned GPU mesh. Disposing the rig returns its pool to 0.
+- Three independent instances: loads `RigSkinTest.glb` three times from one document;
+  all three share one geometry buffer pair and one converted vertex array. Instance A
+  stays at rest (top y=2), B plays `Bend` at t=0.25 (30 degrees, top `(-0.067, 2.116)`),
+  C plays `Lift` at t=0.5 (top y=3), and all three have different transforms. Captures
+  `07_three_instances.png`.
+- Skinned overlay and removal: skeleton, joint, bounds and origin layers on all three
+  instances build 102 lines and capture `08_skinned_overlay.png`; pixel difference 5995
+  (OpenGL), 5995 (Vulkan) and 6042 (DX12). Removing middle instance B keeps the shared
+  geometry buffer alive and leaves A and C in their rest and lifted poses. Captures
+  `09_after_remove_instance.png`; pixel difference 33050 (OpenGL), 33012 (Vulkan) and
+  33011 (DX12). Disposing the two remaining instances returns pool geometry to 0.
+- Material PBR edit: loads a fresh `RigSkinTest.glb` and checks the material starts on
+  `SkinnedColorBaseMetalRoughEmissiveNormalMap` with base color and normal textures.
+  `UpdateMaterial` applies base color `(1, 0.35, 0.05)`, metallic 0.25 and roughness 0.35;
+  captures `10_material_edit.png`; pixel difference 31674 on all three backends.
+- Alpha modes: setting `MASK` with cutoff 0.5 and alpha 0.35 discards the panel and
+  captures `11_alpha_mask.png` (pixel difference 31674); setting `BLEND` with alpha 0.40
+  draws it translucent and captures `12_alpha_blend.png` (pixel difference 32867 OpenGL,
+  32862 Vulkan and 32862 DX12). `UpdateMaterial` copies both modes to the runtime mesh.
+- Normal map technique: removing `NormalTexture` selects
+  `SkinnedColorBaseNormEmissive` and captures `13_normalmap_removed.png` (pixel difference
+  19297 OpenGL, 19988 Vulkan, 20104 DX12); restoring it selects
+  `SkinnedColorBaseMetalRoughEmissiveNormalMap` again and captures the fresh baseline
+  `13b_normalmap_restored.png`.
+- Texture replacement: `SetImageData` and `RuntimeModel.UpdateImage` replace the base
+  color image with the fixture's normal map bytes, swap the runtime base color texture
+  and capture `14_texture_replace.png`. The comparison uses the fresh restored-normal
+  frame `13b_normalmap_restored.png`, not the earlier no-normal frame; pixel difference
+  31664 OpenGL, 31652 Vulkan, 31653 DX12. Disposing the material actor returns textures
+  and geometry to 0.
+- Camera modes: the same rig draws with perspective (`15_camera_perspective.png`),
+  orthographic at height 3.4 (`16_camera_orthographic.png`; pixel difference 210735
+  OpenGL, 229136 Vulkan, 235605 DX12) and a moved free camera
+  `(2.664,1.738,5.966)->(1.568,1.938,6.455)` with yaw 0.780 and pitch 0.320
+  (  `17_camera_moved.png`; pixel difference 246571 OpenGL, 250580 Vulkan, 300246 DX12).
+  Disposing the camera actor returns pool resources to 0.
+- Skinned geometry edit: `TransformPrimitive` scales the `RigPanel` primitive to 1.6 on X;
+  first vertex moves `(-0.5,0,0)->(-0.8,0,0)`, bounds width `1.0->1.6`,
+  `UpdatePrimitive` replaces the runtime arrays and the mesh keeps two bones and the
+  skinned path. Captures `18_skinned_geometry_edit.png`; pixel difference 73668 OpenGL,
+  72190 Vulkan, 72223 DX12.
+- Morphed geometry edit: a node with morph weight 1 starts with top vertex
+  `(0.5, 2.0, 0.4)`; `TransformPrimitive` scales Y by 0.7 and `UpdatePrimitive` keeps
+  morph weight 1, the single morph target and top vertex `(0.5, 1.4, 0.4)`; bounds height
+  `2.0->1.4`. Captures `19_morphed_geometry_edit.png`; pixel difference 86754 OpenGL,
+  85912 Vulkan, 85928 DX12.
+- Add and remove mesh: adds a runtime node and a yellow `ProofAddedQuad` mesh with the
+  `VertexColorDraw` technique through `RuntimeModel.AddMesh` and `EnsureGeometryBuffers`;
+  pool geometry goes `1->2`. Captures `20_added_mesh.png`; pixel difference 70152 OpenGL,
+  69971 Vulkan, 69966 DX12. `RemoveMesh` removes it, renumbers meshes, drops pool
+  geometry `2->1` and clears its GPU buffers; captures `21_removed_mesh.png`; pixel
+  difference returns to 0 against the baseline frame. Disposing the actor returns the
+  pool to 0.
+- Repeated updates: 8 rounds of geometry scale (1.015 X), material base color and base
+  image swap (original and normal map bytes) keep pool geometry at 1 (max 1), pool
+  textures at most 2 (max 2), `GeometryBufferCount` at 1 and `PruneGeometryBuffers()=0`.
+  Captures `22_repeated_updates.png`; pixel difference 41857 OpenGL, 41850 Vulkan,
+  41847 DX12. A timing observation compares 8 partial updates with 4 full document
+  reloads; it is logged only and varies by run and backend (OpenGL 11 vs 3 ms, Vulkan
+  2 vs 4 ms, DX12 2 vs 6 ms on the recorded runs). Disposing the actor returns the pool
+  to 0.
+- Added image, texture and material: adds a new image from the fixture base color
+  image, a texture pointing at it, and a material `ProofAddedMaterial` with an orange
+  base color factor and no normal map. Assigns it to the `RigPanel` primitive, saves
+  `23_added_material_roundtrip.glb` and reloads it. Reloaded counts are images `2->3`,
+  textures `2->3`, materials `1->2`; the image bytes, texture source, material factor,
+  base color texture reference and primitive assignment survive. The runtime mesh uses
+  material index 1, base color texture present, normal texture absent. Captures
+  `23_added_material.png`; pixel difference 31674 on OpenGL, Vulkan and DX12. Disposing
+  the actor returns the pool to 0.
+- Advanced material regression: loads a fresh `ShowcaseDemo03` with 10 transmission, 11
+  clearcoat, 1 sheen, 12 iridescence, 10 volume and 8 dispersion materials. Renames one
+  node, saves `24_advanced_materials_roundtrip.glb`, and reloads it. The edited node,
+  validation, feature counts, typed material values and texture references match. It
+  captures `24_advanced_materials_before.png` and `25_advanced_materials_after_reload.png`;
+  pixel difference is 0 on OpenGL, Vulkan and DX12. Disposing the actor returns the pool
+  to 0.
+- Live window input with a fake mouse and keyboard: uses `GltfRuntime.Update(GameTime,
+  MouseState)` and `GltfFreeCamera.Update` with supplied `MouseState` and `KeyboardState`
+  values, so no real desktop input is sent. It checks a left-drag orbit (`yaw -0.8`,
+  `pitch +0.4`; pixel difference 546910 OpenGL, 604759 Vulkan, 604333 DX12), all six
+  free-camera keys W/S/A/D/Space/LeftControl plus a combined back/right/up move (pixel
+  difference 395262 OpenGL, 395266 Vulkan, 395261 DX12), a fake `P` press switching to
+  orthographic and back while a held `P` does not retoggle (333508 pixels differ OpenGL,
+  356167 Vulkan, 372652 DX12; restored frame 0 pixels differ), and a fake mouse click
+  picking `RigPanel` triangle 0 with a selection overlay (2737 pixels differ OpenGL and
+  Vulkan, 2915 DX12). Removing the input actor returns the pool to 0. Snapshots are
+  `26_input_orbit_before.png` through `33_input_mouse_pick.png`.
 
 Run on an AMD Radeon Vega 8: DesktopGL, Vulkan (1.3.250) and DX12 all finish with 0
 failures and exit code 0. The proof renders one stage per game frame and reads back only
@@ -353,8 +471,9 @@ conversion cache returns fresh arrays to `RuntimeModel.UpdatePrimitive`.
 `MonoGame.Motils.Gltf.ModelLab/Generators/RigSkinTestGenerator.cs` writes
 `Models/RigSkinTest.glb`: a `RigRoot` with a two-joint chain (`JointRoot`, `TipJoint`),
 one skinned panel (`JOINTS_0` and `WEIGHTS_0`, lower row on joint 0, middle row split
-half and half, top row on joint 1), inverse bind matrices, and one `Bend` rotation
-clip. `GlbModelBuilder` now supports skin attributes, skins, transform nodes, skinned
+half and half, top row on joint 1), one morph target, base color and normal textures,
+inverse bind matrices, and two clips: `Bend` rotates the tip joint 60 degrees around Z,
+and `Lift` moves the tip joint up one unit. `GlbModelBuilder` now supports skin attributes, skins, transform nodes, skinned
 nodes and node parenting.
 
 `GLTFLoader.LoadCpu` builds a Runtime model from Core data with no GraphicsDevice, so
@@ -368,8 +487,19 @@ nodes and node parenting.
 - `Bend` clip drives the joint and skinning at t=0.5 and returns to rest at t=1.
 - Skinned picking uses skinned positions and actor world, and a posed joint moves the
   hit area.
+- Three models from one Core model select different clips independently: standing,
+  `Bend` at t=0.25 and `Lift` at t=0.5 keep separate joint poses and skinned tops;
+  releasing the bent model leaves the other two intact.
+- `GltfDocument.Copy` makes an independent document from current GLB bytes. The combined
+  workflow test loads `RigSkinTest.glb`, makes two copies, edits geometry, adds a second
+  node instance that shares the skinned mesh, moves a joint, changes material base color
+  and alpha mode, and sets per-node morph weights in one copy. It saves that copy as a new
+  GLB under the test temp folder, reloads and checks every edit, skin attributes, morph
+target, both clips and both node instances. The original file, the original document and
+  the second copy stay byte-identical and unchanged, and the edited copy saves
+  byte-identical on reload.
 
-Tests: 101 passed, 0 failed, 0 known gaps. `baseline-counts.txt` includes `RigSkinTest.glb`.
+Tests: 113 passed, 0 failed, 0 known gaps. `baseline-counts.txt` includes `RigSkinTest.glb`.
 
 ## Phase 0 result
 

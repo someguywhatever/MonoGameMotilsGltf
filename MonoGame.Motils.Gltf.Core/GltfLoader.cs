@@ -305,6 +305,7 @@ namespace MonoGame.Motils.Gltf.Core
                     model.Textures.Add(new GltfTexture
                     {
                         Index = i,
+                        SourceTextureIndex = i,
                         Name = texture?.Name,
                         Source = texture?.Source,
                         Sampler = texture?.Sampler
@@ -417,6 +418,7 @@ namespace MonoGame.Motils.Gltf.Core
             var mat = new GltfMaterial
             {
                 MaterialIndex = index,
+                SourceMaterialIndex = index,
                 Name = json.Name,
                 AlphaMode = json.AlphaMode ?? "OPAQUE",
                 AlphaCutoff = json.AlphaCutoff,

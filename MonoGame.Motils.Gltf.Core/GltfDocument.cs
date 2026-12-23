@@ -173,6 +173,14 @@ namespace MonoGame.Motils.Gltf.Core
             return Build(model, ParseRoot(jsonText), null, (byte[])fileData.Clone(), binChunk);
         }
 
+        // Makes an independent document from this document's current GLB bytes. The copy
+        // shares no mutable JSON, wrappers or arrays with this document. Copying an unedited
+        // document keeps its byte-identical GLB.
+        public GltfDocument Copy(string name = null)
+        {
+            return LoadGlb(ToGlbBytes(), name ?? (Name + " copy"));
+        }
+
         // A new empty document. It has no source file and no original bytes.
         public static GltfDocument CreateNew(string name = "Model")
         {
@@ -400,7 +408,8 @@ namespace MonoGame.Motils.Gltf.Core
         }
 
         // Moves a node under a new parent, or to the scene root when parentId is null.
-        public void SetParent(int nodeId, int? parentId)
+        // By default the node keeps its world position, orientation and scale.
+        public void SetParent(int nodeId, int? parentId, bool preserveWorldTransform = true)
         {
             GltfDocumentNode node = FindNode(nodeId);
             if (node == null) throw new ArgumentException($"No node with id {nodeId}.", nameof(nodeId));
@@ -416,6 +425,17 @@ namespace MonoGame.Motils.Gltf.Core
             }
 
             if (node.Parent == parent) return;
+
+            if (preserveWorldTransform)
+            {
+                Model.UpdateWorldTransforms();
+                Matrix nodeWorld = node.Node.WorldTransform;
+                Matrix parentWorld = parent != null ? parent.Node.WorldTransform : Matrix.Identity;
+                if (!Matrix.Invert(parentWorld, out Matrix inverseParent))
+                    throw new InvalidOperationException("The new parent transform cannot be inverted.");
+                Matrix local = nodeWorld * inverseParent;
+                SetLocalTransform(node.Node, local);
+            }
 
             _sceneRoots.Remove(node);
             node.Parent?.ChildList.Remove(node);
@@ -446,6 +466,20 @@ namespace MonoGame.Motils.Gltf.Core
 
             List<GltfDocumentNode> children = new List<GltfDocumentNode>(node.ChildList);
             GltfDocumentNode parent = node.Parent;
+
+            // Children move up to the grandparent (or root). Keep their world transforms.
+            if (children.Count > 0)
+            {
+                Model.UpdateWorldTransforms();
+                Matrix newParentWorld = parent != null ? parent.Node.WorldTransform : Matrix.Identity;
+                if (!Matrix.Invert(newParentWorld, out Matrix inverseParent))
+                    throw new InvalidOperationException("The parent transform cannot be inverted.");
+                foreach (GltfDocumentNode child in children)
+                {
+                    Matrix childWorld = child.Node.WorldTransform;
+                    SetLocalTransform(child.Node, childWorld * inverseParent);
+                }
+            }
 
             if (parent != null)
             {
@@ -617,6 +651,30 @@ namespace MonoGame.Motils.Gltf.Core
 
             _meshes.Remove(mesh);
             SyncFromDocument();
+        }
+
+        // Writes a preserved local matrix as TRS when the matrix can be decomposed, so
+        // node transform animation channels keep a valid TRS target. Otherwise it keeps
+        // the local matrix.
+        private static void SetLocalTransform(GltfNode node, Matrix local)
+        {
+            if (Matrix.Decompose(local, out Vector3 scale, out Quaternion rotation, out Vector3 translation))
+            {
+                float lengthSquared = rotation.LengthSquared();
+                if (lengthSquared < 1e-12f) rotation = Quaternion.Identity;
+                else if (MathF.Abs(lengthSquared - 1f) > 1e-6f) rotation = Quaternion.Normalize(rotation);
+
+                node.HasAuthoredMatrix = false;
+                node.Translation = translation;
+                node.Rotation = rotation;
+                node.Scale = scale;
+                node.UpdateLocalTransform();
+            }
+            else
+            {
+                node.HasAuthoredMatrix = true;
+                node.LocalTransform = local;
+            }
         }
 
         // Rebuilds links, the Runtime view and world transforms after direct edits to

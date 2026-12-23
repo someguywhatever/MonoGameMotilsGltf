@@ -121,6 +121,21 @@ namespace MonoGame.Motils.Gltf.Runtime
             _hasTransmissiveKnown = false;
         }
 
+        // Removes one runtime mesh from this model. Later meshes are renumbered and any
+        // GPU geometry pair that no remaining mesh uses is released to the pool.
+        public bool RemoveMesh(RuntimeMesh mesh)
+        {
+            if (mesh == null) throw new ArgumentNullException(nameof(mesh));
+            int index = _meshes.IndexOf(mesh);
+            if (index < 0) return false;
+
+            _meshes.RemoveAt(index);
+            for (int i = index; i < _meshes.Count; i++) _meshes[i].MeshIndex = i;
+            _hasTransmissiveKnown = false;
+            PruneGeometryBuffers();
+            return true;
+        }
+
         public void AddSkin(RuntimeSkin skin)
         {
             _skins.Add(skin);

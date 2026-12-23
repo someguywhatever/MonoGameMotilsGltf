@@ -6,8 +6,9 @@ namespace MonoGame.Motils.Gltf.Runtime
 {
     // Free-flying camera for scene navigation. Yaw and pitch steer the view, and moves go
     // along the camera's own right, up and forward axes. It has perspective and orthographic
-    // projection and can frame a bounding box. Input in Update uses W/S/A/D, Space and
-    // LeftControl, with optional mouse look and wheel zoom.
+    // projection and can frame a bounding box. Input in Update uses W/S/A/D, Space,
+    // LeftControl and P (toggles perspective/orthographic), with optional mouse look
+    // and wheel zoom.
     public sealed class GltfFreeCamera
     {
         public Vector3 Position { get; set; } = Vector3.Zero;
@@ -32,6 +33,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         public float LookSensitivity { get; set; } = 0.003f;
         public float ZoomSensitivity { get; set; } = 0.001f;
         public bool EnableInput { get; set; } = true;
+        private bool _projectionKeyDown;
 
         public Vector3 Forward
         {
@@ -135,11 +137,21 @@ namespace MonoGame.Motils.Gltf.Runtime
         }
 
         // Per-frame input. Movement is W/S forward and back, A/D strafe, Space up and
-        // LeftControl down. Mouse look turns only when mouseLook is true. The wheel zooms.
+        // LeftControl down. P toggles perspective and orthographic projection on a new
+        // press. Mouse look turns only when mouseLook is true. The wheel zooms.
         public void Update(float deltaSeconds, KeyboardState keyboard, MouseState current, MouseState previous,
             bool mouseLook = false)
         {
             if (!EnableInput) return;
+
+            bool projectionKeyDown = keyboard.IsKeyDown(Keys.P);
+            if (projectionKeyDown && !_projectionKeyDown)
+            {
+                ProjectionMode = ProjectionMode == GltfProjectionMode.Perspective
+                    ? GltfProjectionMode.Orthographic
+                    : GltfProjectionMode.Perspective;
+            }
+            _projectionKeyDown = projectionKeyDown;
 
             if (mouseLook)
                 Look(current.X - previous.X, current.Y - previous.Y);

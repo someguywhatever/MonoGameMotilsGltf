@@ -29,6 +29,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Skin_Animation_BendDrivesJointsAndSkinning", () => AnimationBendDrivesSkinning(root));
             Harness.Run("Skin_Picking_UsesSkinnedPositionsAndActorWorld", () => PickingUsesSkinning(root));
             Harness.Run("Skin_Picking_PosedJointMovesHitArea", () => PickingPosedJoint(root));
+            Harness.Run("Skin_ThreeModels_IndependentClipsAndPoses", () => ThreeModelsIndependent(root));
         }
 
         private static string FixturePath(string root) => Path.Combine(root, Fixture);
@@ -88,8 +89,9 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.Close(1f, mesh.Vertices[4].BlendWeights.X, Tol, "top row weight on joint 1");
             Assert.Close(1f, mesh.Vertices[4].BlendIndices.X, Tol, "top row index joint 1");
 
-            Assert.Equal(1, core.Animations.Count, "one clip");
-            Assert.Equal("Bend", core.Animations[0].Name, "clip name");
+            Assert.Equal(2, core.Animations.Count, "two clips");
+            Assert.Equal("Bend", core.Animations[0].Name, "first clip name");
+            Assert.Equal("Lift", core.Animations[1].Name, "second clip name");
         }
 
         private static void RuntimeLoadsBones(string root)
@@ -222,8 +224,9 @@ namespace MonoGame.Motils.Gltf.Tests
             RuntimeMesh mesh = SingleMesh(model);
             int tipIndex = core.Skins[0].JointIndices[1];
 
-            Assert.Equal(1, model.Animations.Count, "runtime has one clip");
-            Assert.Equal("Bend", model.AnimationName(0), "runtime clip name");
+            Assert.Equal(2, model.Animations.Count, "runtime has two clips");
+            Assert.Equal("Bend", model.AnimationName(0), "runtime first clip name");
+            Assert.Equal("Lift", model.AnimationName(1), "runtime second clip name");
 
             model.SelectAnimation(0);
             Vector3 restTop = ModelBounds.SkinVertex(mesh, mesh.Vertices[5]);
@@ -303,6 +306,50 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.True(hit.TriangleIndex >= 0, "posed pick reports a triangle");
             Assert.Close(2.5f, hit.Position.Y, 1e-3f, "posed pick hits at the lifted height");
             Assert.Close(0f, hit.Position.Z, 1e-3f, "posed pick stays in the panel plane");
+        }
+
+        private static void ThreeModelsIndependent(string root)
+        {
+            GltfModel core = LoadCore(root);
+            var loader = new GLTFLoader(null);
+            RuntimeModel standing = loader.LoadCpu(core);
+            RuntimeModel bent = loader.LoadCpu(core);
+            RuntimeModel lifted = loader.LoadCpu(core);
+
+            bent.SelectAnimation(0);
+            bent.SeekAnimation(0.25f);
+            lifted.SelectAnimation(1);
+            lifted.SeekAnimation(0.5f);
+
+            int tipIndex = standing.Skins[0].JointIndices[1];
+            RuntimeNode tipStanding = standing.Nodes[tipIndex];
+            RuntimeNode tipBent = bent.Nodes[tipIndex];
+            RuntimeNode tipLifted = lifted.Nodes[tipIndex];
+
+            Assert.Close(0f, tipStanding.Rotation.Z, Tol, "standing instance keeps rest rotation");
+            Assert.Close(1f, tipStanding.Translation.Y, Tol, "standing instance keeps rest translation");
+            Assert.True(MathF.Abs(tipBent.Rotation.Z) > 0.1f, "bent instance rotates the tip joint");
+            Assert.Close(1f, tipBent.Translation.Y, Tol, "bent instance keeps tip translation");
+            Assert.Close(2f, tipLifted.Translation.Y, Tol, "lifted instance moves the tip joint to y=2");
+            Assert.Close(0f, tipLifted.Rotation.Z, Tol, "lifted instance keeps rest rotation");
+
+            RuntimeMesh standingMesh = SingleMesh(standing);
+            RuntimeMesh bentMesh = SingleMesh(bent);
+            RuntimeMesh liftedMesh = SingleMesh(lifted);
+            Vector3 topStanding = ModelBounds.SkinVertex(standingMesh, standingMesh.Vertices[5]);
+            Vector3 topBent = ModelBounds.SkinVertex(bentMesh, bentMesh.Vertices[5]);
+            Vector3 topLifted = ModelBounds.SkinVertex(liftedMesh, liftedMesh.Vertices[5]);
+
+            Assert.Close(2f, topStanding.Y, 1e-3f, "standing top stays at y=2");
+            Assert.True(Vector3.Distance(topStanding, topBent) > 0.2f,
+                "bent skinned top differs from the standing instance");
+            Assert.Close(3f, topLifted.Y, 1e-3f, "lifted skinned top reaches y=3");
+
+            bent.ReleaseGpuResources();
+            Assert.Close(2f, ModelBounds.SkinVertex(standingMesh, standingMesh.Vertices[5]).Y, 1e-3f,
+                "releasing one model leaves the standing pose intact");
+            Assert.Close(3f, ModelBounds.SkinVertex(liftedMesh, liftedMesh.Vertices[5]).Y, 1e-3f,
+                "releasing one model leaves the lifted pose intact");
         }
     }
 }

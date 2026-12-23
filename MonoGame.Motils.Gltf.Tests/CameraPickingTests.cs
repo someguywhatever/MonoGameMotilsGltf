@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using MonoGame.Motils.Gltf.Runtime;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using Microsoft.Xna.Framework.Input;
 
 namespace MonoGame.Motils.Gltf.Tests
 {
@@ -26,6 +27,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Camera_Free_LookTurnsAndClampsPitch", FreeCameraLookTurnsAndClamps);
             Harness.Run("Camera_Free_FrameCentersBoxAndFits", FreeCameraFrameCentersBox);
             Harness.Run("Camera_Free_OrthographicZoomChangesHeight", FreeCameraOrthographicZoom);
+            Harness.Run("Camera_Free_ProjectionKeyToggles", FreeCameraProjectionKeyToggles);
             Harness.Run("Pick_Model_RayHitsQuad_ReturnsTriangleAndPoint", PickQuadTriangle);
             Harness.Run("Pick_Model_RayMiss_ReturnsNull", PickMissReturnsNull);
             Harness.Run("Pick_Model_MeshBoundsLargerThanGeometry", PickBoundsVsTriangle);
@@ -292,6 +294,26 @@ namespace MonoGame.Motils.Gltf.Tests
 
         private static Ray DownRay(float x, float y, float z = 3f) =>
             new Ray(new Vector3(x, y, z), new Vector3(0f, 0f, -1f));
+
+        private static void FreeCameraProjectionKeyToggles()
+        {
+            var camera = new GltfFreeCamera();
+            var mouse = new MouseState(10, 10, 0, ButtonState.Released, ButtonState.Released,
+                ButtonState.Released, ButtonState.Released, ButtonState.Released);
+            var pDown = new KeyboardState(Keys.P);
+            var up = new KeyboardState();
+
+            camera.Update(0f, pDown, mouse, mouse, false);
+            Assert.True(camera.ProjectionMode == GltfProjectionMode.Orthographic,
+                "P switches the free camera to orthographic");
+            camera.Update(0f, pDown, mouse, mouse, false);
+            Assert.True(camera.ProjectionMode == GltfProjectionMode.Orthographic,
+                "holding P does not toggle the projection again");
+            camera.Update(0f, up, mouse, mouse, false);
+            camera.Update(0f, pDown, mouse, mouse, false);
+            Assert.True(camera.ProjectionMode == GltfProjectionMode.Perspective,
+                "the next P press returns to perspective");
+        }
 
         private static void PickQuadTriangle()
         {

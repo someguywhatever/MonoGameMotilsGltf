@@ -430,8 +430,22 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (_disposed) return;
             FlushUpdates();
             if (Window == null || !Camera.EnableInput) return;
+            UpdateMouseInput(Mouse.GetState());
+        }
 
-            MouseState mouse = Mouse.GetState();
+        // Same as Update(GameTime), but uses the supplied mouse state instead of
+        // Mouse.GetState(). Use it for recorded input or a fake mouse that must not touch
+        // the desktop. Call once per frame.
+        public void Update(GameTime gameTime, MouseState mouse)
+        {
+            if (_disposed) return;
+            FlushUpdates();
+            if (Window == null || !Camera.EnableInput) return;
+            UpdateMouseInput(mouse);
+        }
+
+        private void UpdateMouseInput(MouseState mouse)
+        {
             if (!_mousePrimed)
             {
                 _previousMouse = mouse;

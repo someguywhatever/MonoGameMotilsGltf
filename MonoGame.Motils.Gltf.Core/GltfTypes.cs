@@ -154,6 +154,8 @@ namespace MonoGame.Motils.Gltf.Core
     public class GltfMaterial
     {
         public int MaterialIndex { get; set; }
+        // Position in the source JSON materials list, or -1 for a material added by the document.
+        public int SourceMaterialIndex { get; internal set; } = -1;
         public string Name { get; set; }
 
         public Vector4 BaseColorFactor { get; set; } = Vector4.One;
@@ -256,6 +258,8 @@ namespace MonoGame.Motils.Gltf.Core
     public sealed class GltfTexture
     {
         public int Index { get; set; }
+        // Position in the source JSON textures list, or -1 for a texture added by the document.
+        public int SourceTextureIndex { get; internal set; } = -1;
         public string Name { get; set; }
         public int? Source { get; set; }
         public int? Sampler { get; set; }

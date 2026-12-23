@@ -25,13 +25,18 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Document_Load_RebuildsTheSameViewAsLoader", LoadMatchesLoader);
             Harness.Run("Document_AddNode_LinksParentChildAndRoots", AddNodeLinks);
             Harness.Run("Document_SetParent_MovesNodeAndRejectsCycles", SetParentRules);
+            Harness.Run("Document_SetParent_PreservesWorldTransform", SetParentPreservesWorldTransform);
+            Harness.Run("Document_SetParent_AnimatedNode_SavesTrsAndChannels", SetParentAnimatedNodeSavesTrs);
             Harness.Run("Document_RemoveNode_ReparentsChildrenAndRenumbers", RemoveNodeReparents);
+            Harness.Run("Document_RemoveNode_PreservesChildWorldTransform", RemoveNodePreservesChildWorld);
             Harness.Run("Document_AttachMesh_SharesMeshAcrossNodes", AttachMeshShares);
             Harness.Run("Document_MakeUnique_CopiesMeshAndMorphs", MakeUniqueCopies);
             Harness.Run("Document_MorphWeights_ArePerNode", MorphWeightsPerNode);
             Harness.Run("Document_EditSharedMesh_ChangesEveryUser", EditSharedMesh);
             Harness.Run("Document_AddMeshAndPrimitive_BuildsRuntimeView", AddMeshAndPrimitive);
             Harness.Run("Document_RemoveMesh_RejectsWhenUsed", RemoveMeshRules);
+            Harness.Run("Document_AddMaterialAndTexture_AssignsImage", AddMaterialAndTextureAssignsImage);
+            Harness.Run("Document_RemoveMaterialAndTexture_RejectsUsedAndRenumbers", RemoveMaterialAndTextureRules);
             Harness.Run("Document_Validation_DetectsBrokenLinks", ValidationDetectsBroken);
             Harness.Run("Document_RemoveNode_RemapsAnimationChannels", RemoveNodeRemapsAnimations);
 
@@ -49,6 +54,9 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("DocumentSave_MorphWeights_PersistPerNode", SaveMorphWeights);
             Harness.Run("DocumentSave_RemovedNode_ReloadsAndRemaps", SaveRemovedNode);
             Harness.Run("DocumentSave_ImageSetAndAdd_Reloads", SaveImages);
+            Harness.Run("DocumentSave_MaterialTextureReferences_Reloads", SaveMaterialTextureReferences);
+            Harness.Run("DocumentSave_AdvancedMaterialFactors_Reloads", SaveAdvancedMaterialFactors);
+            Harness.Run("DocumentSave_AddedAdvancedMaterialFactors_Reloads", SaveAddedAdvancedMaterialFactors);
         }
 
         private static string PathOf(string rel) => Path.Combine(_root, rel);
@@ -148,6 +156,125 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.True(doc.Model.RootNodeIndices.Contains(b.Node.Index), "RootNodeIndices contains b");
 
             AssertValid(doc, "after SetParent");
+        }
+
+        private static bool MatricesNear(Matrix4x4 a, Matrix4x4 b, float tolerance)
+        {
+            for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+                if (MathF.Abs(a[i, j] - b[i, j]) > tolerance) return false;
+            return true;
+        }
+
+        private static GltfDocumentNode AddTransformedNode(GltfDocument doc, string name, Vector3 translation,
+            Quaternion rotation, Vector3 scale)
+        {
+            GltfDocumentNode node = doc.AddNode(name);
+            node.Node.Translation = translation;
+            node.Node.Rotation = rotation;
+            node.Node.Scale = scale;
+            node.Node.UpdateLocalTransform();
+            return node;
+        }
+
+        private static void SetParentPreservesWorldTransform()
+        {
+            GltfDocument doc = GltfDocument.Load(PathOf(Showcase));
+            GltfDocumentNode parent = AddTransformedNode(doc, "ProofParent",
+                new Vector3(3f, 2f, -1f), Quaternion.CreateFromYawPitchRoll(0.6f, -0.3f, 0.2f), new Vector3(2f));
+            GltfDocumentNode child = AddTransformedNode(doc, "ProofChild",
+                new Vector3(-1f, 4f, 0.5f), Quaternion.CreateFromYawPitchRoll(-0.4f, 0.5f, 0.1f), Vector3.One);
+            doc.Refresh();
+            Matrix4x4 worldBefore = child.Node.WorldTransform;
+
+            doc.SetParent(child.Id, parent.Id);
+            Assert.True(ReferenceEquals(child.Parent, parent), "child moved under the new parent");
+            Assert.True(MatricesNear(worldBefore, child.Node.WorldTransform, 1e-3f),
+                "SetParent preserves child world position and orientation");
+            AssertValid(doc, "after world-preserving SetParent");
+
+            byte[] saved = doc.ToGlbBytes();
+            GltfDocument reloaded = GltfDocument.LoadGlb(saved, "reparent");
+            GltfDocumentNode reloadedChild = reloaded.Nodes.FirstOrDefault(n => n.Node.Name == "ProofChild");
+            Assert.NotNull(reloadedChild, "reloaded document has the reparented child");
+            Assert.True(MatricesNear(worldBefore, reloadedChild.Node.WorldTransform, 1e-3f),
+                "saved and reloaded reparented node keeps its world transform");
+            ReloadAndCheck(doc, saved, "world-preserving reparent");
+
+            doc.SetParent(child.Id, null);
+            Assert.True(child.Parent == null && doc.SceneRoots.Contains(child), "child moved back to the scene root");
+            Assert.True(MatricesNear(worldBefore, child.Node.WorldTransform, 1e-3f),
+                "SetParent to root preserves child world position and orientation");
+            AssertValid(doc, "after world-preserving reparent to root");
+        }
+
+        private static void SetParentAnimatedNodeSavesTrs()
+        {
+            GltfDocument doc = GltfDocument.Load(PathOf(Showcase));
+            GltfAnimation animation = doc.Model.Animations.FirstOrDefault(a => a.Channels.Any(c =>
+                c.Pointer == null && c.NodeIndex >= 0 &&
+                (c.Path == "translation" || c.Path == "rotation" || c.Path == "scale")));
+            Assert.NotNull(animation, "Showcase fixture has a node transform animation channel");
+            GltfAnimationChannel channel = animation.Channels.First(c =>
+                c.Pointer == null && c.NodeIndex >= 0 &&
+                (c.Path == "translation" || c.Path == "rotation" || c.Path == "scale"));
+            GltfDocumentNode animated = doc.Nodes.FirstOrDefault(n => n.Index == channel.NodeIndex);
+            Assert.NotNull(animated, "animated node exists");
+            int animatedIndex = animated.Index;
+            string animatedName = animated.Node.Name;
+
+            GltfDocumentNode parent = AddTransformedNode(doc, "AnimatedParent",
+                new Vector3(1.5f, -0.5f, 2f), Quaternion.CreateFromYawPitchRoll(0.5f, -0.25f, 0.15f), new Vector3(2f));
+            doc.Refresh();
+            Matrix4x4 worldBefore = animated.Node.WorldTransform;
+
+            doc.SetParent(animated.Id, parent.Id);
+            Assert.True(ReferenceEquals(animated.Parent, parent), "animated node moved under the new parent");
+            Assert.True(!animated.Node.HasAuthoredMatrix, "reparented animated node uses TRS instead of a matrix");
+            Assert.True(MatricesNear(worldBefore, animated.Node.WorldTransform, 1e-3f),
+                "reparented animated node keeps its world transform");
+            Assert.Equal(animatedIndex, channel.NodeIndex, "animation channel still targets the reparented node");
+            Assert.NotNull(animation.Sample(0f, true), "animation still samples after reparenting");
+
+            byte[] saved = doc.ToGlbBytes();
+            JsonObject savedRoot = GlbTestUtil.ParseRoot(saved).AsObject();
+            JsonObject savedNode = savedRoot["nodes"].AsArray()[animated.Node.Index].AsObject();
+            Assert.True(savedNode["matrix"] == null, "saved animated node JSON has no matrix");
+            Assert.True(savedNode["translation"] != null && savedNode["rotation"] != null && savedNode["scale"] != null,
+                "saved animated node JSON keeps translation, rotation and scale");
+
+            GltfDocument reloaded = GltfDocument.LoadGlb(saved, "animated reparent");
+            GltfDocumentNode reloadedNode = reloaded.Nodes.FirstOrDefault(n => n.Index == animated.Node.Index && n.Node.Name == animatedName);
+            Assert.NotNull(reloadedNode, "reloaded animated node exists at the same index");
+            Assert.True(!reloadedNode.Node.HasAuthoredMatrix, "reloaded animated node uses TRS");
+            Assert.True(MatricesNear(worldBefore, reloadedNode.Node.WorldTransform, 1e-3f),
+                "reloaded animated node keeps its world transform");
+            GltfAnimation reloadedAnimation = reloaded.Model.Animations.FirstOrDefault(a => a.Name == animation.Name);
+            Assert.NotNull(reloadedAnimation, "reloaded clip exists");
+            Assert.True(reloadedAnimation.Channels.Any(c => c.Pointer == null && c.NodeIndex == animated.Node.Index && c.Path == channel.Path),
+                "reloaded animation channel still targets the reparented node");
+            Assert.NotNull(reloadedAnimation.Sample(0f, true), "reloaded animation samples");
+            ReloadAndCheck(doc, saved, "animated node reparent");
+        }
+
+        private static void RemoveNodePreservesChildWorld()
+        {
+            GltfDocument doc = GltfDocument.Load(PathOf(Showcase));
+            GltfDocumentNode root = AddTransformedNode(doc, "ProofRoot",
+                new Vector3(1f, 0.5f, 0f), Quaternion.CreateFromYawPitchRoll(0.3f, 0f, 0f), Vector3.One);
+            GltfDocumentNode middle = AddTransformedNode(doc, "ProofMiddle",
+                new Vector3(0f, 2f, 0f), Quaternion.CreateFromYawPitchRoll(0f, 0.4f, 0f), new Vector3(1.5f));
+            doc.SetParent(middle.Id, root.Id);
+            GltfDocumentNode child = AddTransformedNode(doc, "ProofLeaf",
+                new Vector3(0.5f, 0f, -0.5f), Quaternion.CreateFromYawPitchRoll(0.2f, 0f, 0.1f), Vector3.One);
+            doc.SetParent(child.Id, middle.Id);
+            Matrix4x4 childWorldBefore = child.Node.WorldTransform;
+
+            doc.RemoveNode(middle.Id);
+            Assert.True(ReferenceEquals(child.Parent, root), "child moved to the grandparent");
+            Assert.True(MatricesNear(childWorldBefore, child.Node.WorldTransform, 1e-3f),
+                "RemoveNode preserves child world position and orientation");
+            AssertValid(doc, "after world-preserving RemoveNode");
         }
 
         private static void RemoveNodeReparents()
@@ -461,6 +588,383 @@ namespace MonoGame.Motils.Gltf.Tests
             GltfDocument reloaded = GltfDocument.LoadGlb(saved, label);
             AssertValid(reloaded, label + " after reload");
             Assert.True(reloaded.ToGlbBytes().SequenceEqual(saved), label + ": resaving the saved file changed bytes");
+        }
+
+        private static byte[] OnePixelPng() => Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+
+        private static void AddMaterialAndTextureAssignsImage()
+        {
+            GltfDocument doc = GltfDocument.Load(PathOf(Showcase));
+            int imageCount = doc.Model.Images.Count;
+            int imageIndex = doc.AddImage(OnePixelPng(), "image/png", "AssignedImage");
+            Assert.Equal(imageCount, imageIndex, "added image index");
+
+            int textureIndex = doc.AddTexture(imageIndex, "AssignedTexture");
+            Assert.Equal(imageCount, textureIndex, "added texture index");
+            GltfTexture texture = doc.Model.Textures[textureIndex];
+            Assert.Equal(imageIndex, texture.Source, "texture source image");
+            Assert.Equal("AssignedTexture", texture.Name, "texture name");
+
+            int materialCount = doc.Materials.Count;
+            GltfMaterial material = doc.AddMaterial("AssignedMaterial");
+            Assert.NotNull(material, "new material returned");
+            Assert.Equal(materialCount, material.MaterialIndex, "new material index");
+            Assert.Equal("AssignedMaterial", material.Name, "new material name");
+            Assert.True(material.SourceMaterialIndex < 0, "new material has no source JSON");
+
+            material.BaseColorFactor = new Vector4(0.9f, 0.2f, 0.1f, 1f);
+            material.MetallicFactor = 0.25f;
+            material.RoughnessFactor = 0.6f;
+            material.AlphaMode = "MASK";
+            material.AlphaCutoff = 0.4f;
+            material.BaseColorTexture = new GltfTextureRef
+            {
+                TextureIndex = textureIndex,
+                UvSet = 1,
+                UvTransform = new GltfTextureUvTransform
+                {
+                    Offset = new Vector2(0.125f, 0.25f),
+                    Scale = new Vector2(0.5f, 2f),
+                    Rotation = 0.75f
+                }
+            };
+            material.NormalTexture = new GltfTextureRef { TextureIndex = textureIndex, UvSet = 0 };
+
+            GltfDocumentPrimitive primitive = doc.Meshes.SelectMany(m => m.Primitives)
+                .First(p => p.Vertices.Length > 0);
+            doc.AssignMaterial(primitive.Id, material.MaterialIndex);
+            Assert.Equal(material.MaterialIndex, primitive.MaterialIndex, "primitive uses new material");
+            Assert.Equal("AssignedMaterial", primitive.MaterialName, "primitive material name");
+            Assert.True(doc.Model.Meshes.Any(m => m.DocumentPrimitiveId == primitive.Id &&
+                                                m.MaterialIndex == material.MaterialIndex &&
+                                                m.MaterialName == "AssignedMaterial"),
+                "runtime mesh view uses the new material");
+            AssertValid(doc, "after adding image, texture and material");
+
+            byte[] saved = doc.ToGlbBytes();
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "added-material");
+            Assert.Equal(imageCount + 1, reloaded.Images.Count, "reloaded image count");
+            GltfImage addedImage = reloaded.Images.FirstOrDefault(i => i.ImageIndex == imageIndex);
+            Assert.NotNull(addedImage, "reloaded added image");
+            Assert.Equal("AssignedImage", addedImage.Name, "reloaded added image name");
+            Assert.Equal("image/png", addedImage.MimeType, "reloaded added image mime");
+            Assert.True(addedImage.Bytes.SequenceEqual(OnePixelPng()), "reloaded added image bytes");
+
+            Assert.Equal(doc.Model.Textures.Count, reloaded.Textures.Count, "reloaded texture count");
+            GltfTexture reloadedTexture = reloaded.Textures[textureIndex];
+            Assert.Equal(imageIndex, reloadedTexture.Source, "reloaded texture source");
+            Assert.Equal("AssignedTexture", reloadedTexture.Name, "reloaded texture name");
+
+            Assert.Equal(materialCount + 1, reloaded.Materials.Count, "reloaded material count");
+            GltfMaterial back = reloaded.Materials.FirstOrDefault(m => m.MaterialIndex == material.MaterialIndex);
+            Assert.NotNull(back, "reloaded added material");
+            Assert.Equal("AssignedMaterial", back.Name, "reloaded material name");
+            Assert.Close(0.9f, back.BaseColorFactor.X, 1e-5f, "reloaded material base color R");
+            Assert.Close(0.2f, back.BaseColorFactor.Y, 1e-5f, "reloaded material base color G");
+            Assert.Close(0.25f, back.MetallicFactor, 1e-5f, "reloaded material metallic");
+            Assert.Close(0.6f, back.RoughnessFactor, 1e-5f, "reloaded material roughness");
+            Assert.Equal("MASK", back.AlphaMode, "reloaded material alpha mode");
+            Assert.Close(0.4f, back.AlphaCutoff, 1e-5f, "reloaded material alpha cutoff");
+            Assert.NotNull(back.BaseColorTexture, "reloaded material base color texture reference");
+            Assert.Equal(textureIndex, back.BaseColorTexture.TextureIndex, "reloaded base color texture index");
+            Assert.Equal(1, back.BaseColorTexture.UvSet, "reloaded base color UV set");
+            Assert.Close(0.125f, back.BaseColorTexture.UvTransform.Offset.X, 1e-5f, "reloaded texture offset X");
+            Assert.Close(0.25f, back.BaseColorTexture.UvTransform.Offset.Y, 1e-5f, "reloaded texture offset Y");
+            Assert.Close(0.5f, back.BaseColorTexture.UvTransform.Scale.X, 1e-5f, "reloaded texture scale X");
+            Assert.Close(2f, back.BaseColorTexture.UvTransform.Scale.Y, 1e-5f, "reloaded texture scale Y");
+            Assert.Close(0.75f, back.BaseColorTexture.UvTransform.Rotation, 1e-5f, "reloaded texture rotation");
+            Assert.NotNull(back.NormalTexture, "reloaded material normal texture reference");
+            Assert.Equal(textureIndex, back.NormalTexture.TextureIndex, "reloaded normal texture index");
+
+            GltfMesh entry = reloaded.Meshes.FirstOrDefault(m =>
+                m.SourceMeshIndex == primitive.Mesh.SourceMeshIndex &&
+                m.SourcePrimitiveIndex == primitive.SourcePrimitiveIndex);
+            Assert.NotNull(entry, "reloaded primitives include the assigned primitive");
+            Assert.Equal(material.MaterialIndex, entry.MaterialIndex, "reloaded primitive material index");
+            Assert.Equal("AssignedMaterial", entry.MaterialName, "reloaded primitive material name");
+            ReloadAndCheck(doc, saved, "added material and texture");
+
+            GltfDocument copy = doc.Copy("material copy");
+            Assert.Equal(doc.Materials.Count, copy.Materials.Count, "copy keeps the added material");
+            GltfMaterial copied = copy.Materials.FirstOrDefault(m => m.Name == "AssignedMaterial");
+            Assert.NotNull(copied, "copy has the added material");
+            Assert.NotNull(copied.BaseColorTexture, "copy keeps the base color texture reference");
+            Assert.Equal(textureIndex, copied.BaseColorTexture.TextureIndex, "copy texture reference index");
+        }
+
+        private static void RemoveMaterialAndTextureRules()
+        {
+            GltfDocument doc = GltfDocument.Load(PathOf(Showcase));
+            int imageIndex = doc.AddImage(OnePixelPng(), "image/png", "RemoveImage");
+            int texture1 = doc.AddTexture(imageIndex, "RemoveTexture1");
+            int texture2 = doc.AddTexture(imageIndex, "RemoveTexture2");
+            GltfMaterial removeMaterial = doc.AddMaterial("RemoveMe");
+            GltfMaterial keepMaterial = doc.AddMaterial("KeepMe");
+            int keepIndex = keepMaterial.MaterialIndex;
+            keepMaterial.BaseColorTexture = new GltfTextureRef { TextureIndex = texture2, UvSet = 1 };
+
+            GltfDocumentPrimitive primitive = doc.Meshes.SelectMany(m => m.Primitives)
+                .First(p => p.Vertices.Length > 0);
+            doc.AssignMaterial(primitive.Id, keepIndex);
+
+            bool threw = false;
+            try { doc.RemoveMaterial(keepMaterial.MaterialIndex); } catch (InvalidOperationException) { threw = true; }
+            Assert.True(threw, "RemoveMaterial rejects a material used by a primitive");
+
+            threw = false;
+            try { doc.RemoveTexture(texture2); } catch (InvalidOperationException) { threw = true; }
+            Assert.True(threw, "RemoveTexture rejects a texture used by a material");
+
+            doc.RemoveMaterial(removeMaterial.MaterialIndex);
+            Assert.Equal(keepIndex - 1, keepMaterial.MaterialIndex, "later material index shifts down");
+            Assert.Equal(keepIndex - 1, primitive.MaterialIndex, "primitive material index shifts down");
+            Assert.Equal("KeepMe", primitive.MaterialName, "primitive material name stays correct");
+
+            int texture2Before = doc.Model.Textures[texture2].Index;
+            doc.RemoveTexture(texture1);
+            Assert.Equal(texture2Before - 1, doc.Model.Textures[texture2 - 1].Index, "later texture index shifts down");
+            Assert.Equal(texture2 - 1, keepMaterial.BaseColorTexture.TextureIndex, "material texture reference shifts down");
+            AssertValid(doc, "after removing unused material and texture");
+
+            int materialCount = doc.Materials.Count;
+            int textureCount = doc.Model.Textures.Count;
+            byte[] saved = doc.ToGlbBytes();
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "removed-material");
+            Assert.Equal(materialCount, reloaded.Materials.Count, "reloaded material count after removal");
+            Assert.True(!reloaded.Materials.Any(m => m.Name == "RemoveMe"), "removed material is gone");
+            GltfMaterial back = reloaded.Materials.FirstOrDefault(m => m.Name == "KeepMe");
+            Assert.NotNull(back, "kept material reloads");
+            Assert.Equal(keepMaterial.MaterialIndex, back.MaterialIndex, "kept material keeps shifted index");
+            Assert.NotNull(back.BaseColorTexture, "kept material keeps its texture reference");
+            Assert.Equal(texture2 - 1, back.BaseColorTexture.TextureIndex, "kept material texture index reloads");
+            Assert.Equal(1, back.BaseColorTexture.UvSet, "kept material UV set reloads");
+            Assert.Equal(textureCount, reloaded.Textures.Count, "reloaded texture count after removal");
+            Assert.Equal("RemoveTexture2", reloaded.Textures[texture2 - 1].Name, "kept texture reloads with shifted index");
+            GltfMesh entry = reloaded.Meshes.FirstOrDefault(m =>
+                m.SourceMeshIndex == primitive.Mesh.SourceMeshIndex &&
+                m.SourcePrimitiveIndex == primitive.SourcePrimitiveIndex);
+            Assert.NotNull(entry, "reloaded primitives include the assigned primitive");
+            Assert.Equal(keepMaterial.MaterialIndex, entry.MaterialIndex, "reloaded primitive uses shifted material index");
+            Assert.Equal("KeepMe", entry.MaterialName, "reloaded primitive uses shifted material name");
+            ReloadAndCheck(doc, saved, "removed material and texture");
+        }
+
+        private static void SaveMaterialTextureReferences()
+        {
+            string rel = _models.FirstOrDefault(m => m.EndsWith("RigSkinTest.glb", StringComparison.Ordinal)) ?? Showcase;
+            byte[] original = File.ReadAllBytes(PathOf(rel));
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            Assert.True(doc.Model.Textures.Count > 1, "fixture needs at least two textures");
+            GltfMaterial material = doc.Materials.FirstOrDefault(m => m.BaseColorTexture != null && m.NormalTexture != null);
+            Assert.NotNull(material, "fixture needs a material with base color and normal textures");
+            int materialIndex = material.MaterialIndex;
+            int newTextureIndex = (material.BaseColorTexture.TextureIndex + 1) % doc.Model.Textures.Count;
+            material.BaseColorTexture = new GltfTextureRef
+            {
+                TextureIndex = newTextureIndex,
+                UvSet = 1,
+                UvTransform = new GltfTextureUvTransform
+                {
+                    Offset = new Vector2(0.25f, 0.5f),
+                    Scale = new Vector2(2f, 0.5f),
+                    Rotation = 0.3f
+                }
+            };
+            material.NormalTexture = null;
+
+            byte[] saved = doc.ToGlbBytes();
+            Assert.True(!saved.SequenceEqual(original), "texture reference edit should change the file");
+            JsonObject savedMaterial = GlbTestUtil.ParseRoot(saved).AsObject()["materials"].AsArray()[materialIndex].AsObject();
+            JsonObject pbr = savedMaterial["pbrMetallicRoughness"].AsObject();
+            JsonObject baseTexture = pbr["baseColorTexture"].AsObject();
+            Assert.Equal(newTextureIndex, baseTexture["index"].GetValue<int>(), "saved base color texture index");
+            Assert.Equal(1, baseTexture["texCoord"].GetValue<int>(), "saved base color texCoord");
+            JsonObject transform = baseTexture["extensions"].AsObject()["KHR_texture_transform"].AsObject();
+            Assert.Close(0.25f, transform["offset"].AsArray()[0].GetValue<float>(), 1e-5f, "saved offset X");
+            Assert.Close(0.5f, transform["offset"].AsArray()[1].GetValue<float>(), 1e-5f, "saved offset Y");
+            Assert.Close(2f, transform["scale"].AsArray()[0].GetValue<float>(), 1e-5f, "saved scale X");
+            Assert.Close(0.5f, transform["scale"].AsArray()[1].GetValue<float>(), 1e-5f, "saved scale Y");
+            Assert.Close(0.3f, transform["rotation"].GetValue<float>(), 1e-5f, "saved rotation");
+            Assert.True(savedMaterial["normalTexture"] == null, "removed normal texture reference is absent from JSON");
+
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "texture-refs");
+            GltfMaterial back = reloaded.Materials.First(m => m.MaterialIndex == materialIndex);
+            Assert.NotNull(back.BaseColorTexture, "reloaded base color texture reference");
+            Assert.Equal(newTextureIndex, back.BaseColorTexture.TextureIndex, "reloaded base color texture index");
+            Assert.Equal(1, back.BaseColorTexture.UvSet, "reloaded base color UV set");
+            Assert.Close(0.25f, back.BaseColorTexture.UvTransform.Offset.X, 1e-5f, "reloaded offset X");
+            Assert.Close(0.5f, back.BaseColorTexture.UvTransform.Offset.Y, 1e-5f, "reloaded offset Y");
+            Assert.Close(2f, back.BaseColorTexture.UvTransform.Scale.X, 1e-5f, "reloaded scale X");
+            Assert.Close(0.5f, back.BaseColorTexture.UvTransform.Scale.Y, 1e-5f, "reloaded scale Y");
+            Assert.Close(0.3f, back.BaseColorTexture.UvTransform.Rotation, 1e-5f, "reloaded rotation");
+            Assert.True(back.NormalTexture == null, "reloaded removed normal texture reference is null");
+            ReloadAndCheck(doc, saved, "material texture references");
+        }
+
+        private static void SaveAdvancedMaterialFactors()
+        {
+            string rel = Showcase;
+            byte[] original = File.ReadAllBytes(PathOf(rel));
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            GltfMaterial transmission = doc.Materials.FirstOrDefault(m => m.TransmissionFactor > 0f);
+            GltfMaterial clearcoat = doc.Materials.FirstOrDefault(m => m.ClearcoatFactor > 0f);
+            GltfMaterial clearcoatOff = doc.Materials.FirstOrDefault(m => m.ClearcoatFactor > 0f && m.MaterialIndex != clearcoat?.MaterialIndex);
+            GltfMaterial sheen = doc.Materials.FirstOrDefault(m => m.SheenColor != Vector3.Zero || m.SheenRoughnessFactor > 0f);
+            GltfMaterial iridescence = doc.Materials.FirstOrDefault(m => m.IridescenceFactor > 0f);
+            GltfMaterial volume = doc.Materials.FirstOrDefault(m => m.Thickness > 0f || m.AttenuationDistance > 0f);
+            GltfMaterial dispersion = doc.Materials.FirstOrDefault(m => m.Dispersion > 0f);
+            Assert.NotNull(transmission, "fixture has a transmission material");
+            Assert.NotNull(clearcoat, "fixture has a clearcoat material");
+            Assert.NotNull(clearcoatOff, "fixture has a second clearcoat material");
+            Assert.NotNull(sheen, "fixture has a sheen material");
+            Assert.NotNull(iridescence, "fixture has an iridescence material");
+            Assert.NotNull(volume, "fixture has a volume material");
+            Assert.NotNull(dispersion, "fixture has a dispersion material");
+
+            var edited = new HashSet<int>();
+            transmission.TransmissionFactor = 0.35f; edited.Add(transmission.MaterialIndex);
+            clearcoat.ClearcoatFactor = 0.42f;
+            clearcoat.ClearcoatRoughnessFactor = 0.27f;
+            edited.Add(clearcoat.MaterialIndex);
+            clearcoatOff.ClearcoatFactor = 0f; edited.Add(clearcoatOff.MaterialIndex);
+            sheen.SheenColor = new Vector3(0.2f, 0.5f, 0.8f);
+            sheen.SheenRoughnessFactor = 0.6f;
+            edited.Add(sheen.MaterialIndex);
+            iridescence.IridescenceFactor = 0.33f;
+            iridescence.IridescenceIor = 1.9f;
+            iridescence.IridescenceThicknessMinimum = 150f;
+            iridescence.IridescenceThicknessMaximum = 550f;
+            edited.Add(iridescence.MaterialIndex);
+            volume.Thickness = 0.77f;
+            volume.AttenuationColor = new Vector3(0.9f, 0.8f, 0.7f);
+            volume.AttenuationDistance = 2.5f;
+            edited.Add(volume.MaterialIndex);
+            dispersion.Dispersion = 0.25f;
+            dispersion.TransmissionIor = 1.75f;
+            edited.Add(dispersion.MaterialIndex);
+
+            byte[] saved = doc.ToGlbBytes();
+            Assert.True(!saved.SequenceEqual(original), "advanced factor edits should change the file");
+            JsonObject oldRoot = GlbTestUtil.ParseRoot(original).AsObject();
+            JsonObject newRoot = GlbTestUtil.ParseRoot(saved).AsObject();
+            JsonArray oldMaterials = oldRoot["materials"].AsArray();
+            JsonArray newMaterials = newRoot["materials"].AsArray();
+            Assert.Equal(oldMaterials.Count, newMaterials.Count, "material count after advanced edit");
+            for (int i = 0; i < oldMaterials.Count; i++)
+            {
+                if (edited.Contains(i))
+                    Assert.True(oldMaterials[i].ToJsonString() != newMaterials[i].ToJsonString(),
+                        $"edited material {i} JSON must change");
+                else
+                    Assert.Equal(oldMaterials[i].ToJsonString(), newMaterials[i].ToJsonString(),
+                        $"untouched advanced material {i} JSON text changed");
+            }
+
+            JsonObject savedTransmission = newMaterials[transmission.MaterialIndex].AsObject()["extensions"].AsObject()["KHR_materials_transmission"].AsObject();
+            Assert.Close(0.35f, savedTransmission["transmissionFactor"].GetValue<float>(), 1e-5f, "saved transmission factor");
+            JsonObject savedClearcoat = newMaterials[clearcoat.MaterialIndex].AsObject()["extensions"].AsObject()["KHR_materials_clearcoat"].AsObject();
+            Assert.Close(0.42f, savedClearcoat["clearcoatFactor"].GetValue<float>(), 1e-5f, "saved clearcoat factor");
+            Assert.Close(0.27f, savedClearcoat["clearcoatRoughnessFactor"].GetValue<float>(), 1e-5f, "saved clearcoat roughness");
+            JsonObject savedClearcoatOff = newMaterials[clearcoatOff.MaterialIndex].AsObject()["extensions"].AsObject()["KHR_materials_clearcoat"].AsObject();
+            Assert.Close(0f, savedClearcoatOff["clearcoatFactor"].GetValue<float>(), 1e-5f, "saved cleared clearcoat factor");
+            JsonObject savedSheen = newMaterials[sheen.MaterialIndex].AsObject()["extensions"].AsObject()["KHR_materials_sheen"].AsObject();
+            Assert.Close(0.2f, savedSheen["sheenColorFactor"].AsArray()[0].GetValue<float>(), 1e-5f, "saved sheen color R");
+            Assert.Close(0.5f, savedSheen["sheenColorFactor"].AsArray()[1].GetValue<float>(), 1e-5f, "saved sheen color G");
+            Assert.Close(0.8f, savedSheen["sheenColorFactor"].AsArray()[2].GetValue<float>(), 1e-5f, "saved sheen color B");
+            Assert.Close(0.6f, savedSheen["sheenRoughnessFactor"].GetValue<float>(), 1e-5f, "saved sheen roughness");
+
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "advanced factors");
+            GltfMaterial backTransmission = reloaded.Materials.First(m => m.MaterialIndex == transmission.MaterialIndex);
+            Assert.Close(0.35f, backTransmission.TransmissionFactor, 1e-5f, "reloaded transmission factor");
+            GltfMaterial backClearcoat = reloaded.Materials.First(m => m.MaterialIndex == clearcoat.MaterialIndex);
+            Assert.Close(0.42f, backClearcoat.ClearcoatFactor, 1e-5f, "reloaded clearcoat factor");
+            Assert.Close(0.27f, backClearcoat.ClearcoatRoughnessFactor, 1e-5f, "reloaded clearcoat roughness");
+            GltfMaterial backClearcoatOff = reloaded.Materials.First(m => m.MaterialIndex == clearcoatOff.MaterialIndex);
+            Assert.Close(0f, backClearcoatOff.ClearcoatFactor, 1e-5f, "reloaded cleared clearcoat factor");
+            GltfMaterial backSheen = reloaded.Materials.First(m => m.MaterialIndex == sheen.MaterialIndex);
+            Assert.Close(0.2f, backSheen.SheenColor.X, 1e-5f, "reloaded sheen color R");
+            Assert.Close(0.5f, backSheen.SheenColor.Y, 1e-5f, "reloaded sheen color G");
+            Assert.Close(0.8f, backSheen.SheenColor.Z, 1e-5f, "reloaded sheen color B");
+            Assert.Close(0.6f, backSheen.SheenRoughnessFactor, 1e-5f, "reloaded sheen roughness");
+            GltfMaterial backIridescence = reloaded.Materials.First(m => m.MaterialIndex == iridescence.MaterialIndex);
+            Assert.Close(0.33f, backIridescence.IridescenceFactor, 1e-5f, "reloaded iridescence factor");
+            Assert.Close(1.9f, backIridescence.IridescenceIor, 1e-5f, "reloaded iridescence IOR");
+            Assert.Close(150f, backIridescence.IridescenceThicknessMinimum, 1e-4f, "reloaded iridescence min");
+            Assert.Close(550f, backIridescence.IridescenceThicknessMaximum, 1e-4f, "reloaded iridescence max");
+            GltfMaterial backVolume = reloaded.Materials.First(m => m.MaterialIndex == volume.MaterialIndex);
+            Assert.Close(0.77f, backVolume.Thickness, 1e-5f, "reloaded volume thickness");
+            Assert.Close(0.9f, backVolume.AttenuationColor.X, 1e-5f, "reloaded attenuation color R");
+            Assert.Close(2.5f, backVolume.AttenuationDistance, 1e-5f, "reloaded attenuation distance");
+            GltfMaterial backDispersion = reloaded.Materials.First(m => m.MaterialIndex == dispersion.MaterialIndex);
+            Assert.Close(0.25f, backDispersion.Dispersion, 1e-5f, "reloaded dispersion");
+            Assert.Close(1.75f, backDispersion.TransmissionIor, 1e-5f, "reloaded IOR");
+            ReloadAndCheck(doc, saved, "advanced material factors");
+        }
+
+        private static void SaveAddedAdvancedMaterialFactors()
+        {
+            string rel = _models.FirstOrDefault(m => m.EndsWith("RigSkinTest.glb", StringComparison.Ordinal)) ?? Showcase;
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            int materialCount = doc.Materials.Count;
+            GltfMaterial material = doc.AddMaterial("AddedAdvancedMaterial");
+            material.TransmissionFactor = 0.65f;
+            material.Thickness = 0.4f;
+            material.AttenuationColor = new Vector3(0.8f, 0.9f, 1f);
+            material.AttenuationDistance = 2f;
+            material.ClearcoatFactor = 0.8f;
+            material.ClearcoatRoughnessFactor = 0.15f;
+            material.SheenColor = new Vector3(0.3f, 0.6f, 0.9f);
+            material.SheenRoughnessFactor = 0.4f;
+            material.IridescenceFactor = 0.5f;
+            material.TransmissionIor = 1.62f;
+            material.Dispersion = 0.2f;
+            GltfDocumentPrimitive primitive = doc.Meshes.SelectMany(m => m.Primitives).First(p => p.Vertices.Length > 0);
+            doc.AssignMaterial(primitive.Id, material.MaterialIndex);
+
+            byte[] saved = doc.ToGlbBytes();
+            JsonObject root = GlbTestUtil.ParseRoot(saved).AsObject();
+            JsonArray materials = root["materials"].AsArray();
+            Assert.Equal(materialCount + 1, materials.Count, "added advanced material count");
+            JsonObject extensions = materials[material.MaterialIndex].AsObject()["extensions"].AsObject();
+            Assert.Close(0.65f, extensions["KHR_materials_transmission"].AsObject()["transmissionFactor"].GetValue<float>(), 1e-5f,
+                "saved added transmission factor");
+            Assert.Close(0.4f, extensions["KHR_materials_volume"].AsObject()["thicknessFactor"].GetValue<float>(), 1e-5f,
+                "saved added volume thickness");
+            Assert.Close(0.8f, extensions["KHR_materials_clearcoat"].AsObject()["clearcoatFactor"].GetValue<float>(), 1e-5f,
+                "saved added clearcoat factor");
+            Assert.Close(0.15f, extensions["KHR_materials_clearcoat"].AsObject()["clearcoatRoughnessFactor"].GetValue<float>(), 1e-5f,
+                "saved added clearcoat roughness");
+            Assert.Close(0.6f, extensions["KHR_materials_sheen"].AsObject()["sheenColorFactor"].AsArray()[1].GetValue<float>(), 1e-5f,
+                "saved added sheen color G");
+            Assert.Close(0.4f, extensions["KHR_materials_sheen"].AsObject()["sheenRoughnessFactor"].GetValue<float>(), 1e-5f,
+                "saved added sheen roughness");
+            string usedText = root["extensionsUsed"]?.ToJsonString() ?? string.Empty;
+            Assert.True(usedText.Contains("KHR_materials_transmission") && usedText.Contains("KHR_materials_clearcoat") &&
+                        usedText.Contains("KHR_materials_sheen") && usedText.Contains("KHR_materials_volume"),
+                "extensionsUsed lists the added material extensions");
+
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "added advanced material");
+            GltfMaterial back = reloaded.Materials.First(m => m.MaterialIndex == material.MaterialIndex);
+            Assert.Close(0.65f, back.TransmissionFactor, 1e-5f, "reloaded added transmission");
+            Assert.Close(0.4f, back.Thickness, 1e-5f, "reloaded added thickness");
+            Assert.Close(0.8f, back.AttenuationColor.X, 1e-5f, "reloaded added attenuation color R");
+            Assert.Close(2f, back.AttenuationDistance, 1e-5f, "reloaded added attenuation distance");
+            Assert.Close(0.8f, back.ClearcoatFactor, 1e-5f, "reloaded added clearcoat");
+            Assert.Close(0.15f, back.ClearcoatRoughnessFactor, 1e-5f, "reloaded added clearcoat roughness");
+            Assert.Close(0.3f, back.SheenColor.X, 1e-5f, "reloaded added sheen color R");
+            Assert.Close(0.6f, back.SheenColor.Y, 1e-5f, "reloaded added sheen color G");
+            Assert.Close(0.9f, back.SheenColor.Z, 1e-5f, "reloaded added sheen color B");
+            Assert.Close(0.4f, back.SheenRoughnessFactor, 1e-5f, "reloaded added sheen roughness");
+            Assert.Close(0.5f, back.IridescenceFactor, 1e-5f, "reloaded added iridescence factor");
+            Assert.Close(1.62f, back.TransmissionIor, 1e-5f, "reloaded added IOR");
+            Assert.Close(0.2f, back.Dispersion, 1e-5f, "reloaded added dispersion");
+            GltfMesh entry = reloaded.Meshes.FirstOrDefault(m =>
+                m.SourceMeshIndex == primitive.Mesh.SourceMeshIndex &&
+                m.SourcePrimitiveIndex == primitive.SourcePrimitiveIndex);
+            Assert.NotNull(entry, "reloaded advanced primitive exists");
+            Assert.Equal(material.MaterialIndex, entry.MaterialIndex, "reloaded advanced primitive uses new material");
+            ReloadAndCheck(doc, saved, "added advanced material factors");
         }
 
         private static void SaveUneditedIsByteIdentical()
