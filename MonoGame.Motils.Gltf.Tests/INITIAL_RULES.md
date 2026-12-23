@@ -44,6 +44,39 @@ redesign. Update this file when a rule changes; do not delete it.
 - Phase 6: debug overlay.
 - Phase 7: animation and geometry edit helpers.
 
+## Phase 3 result
+
+Runtime update APIs in `RuntimeModel.Updates.cs`:
+
+- `QueueUpdate(action)` and `ApplyPendingUpdates()`: first-in first-out, nested updates
+  run in the same pass. `GltfRuntime.Update` and `GltfRuntime.Draw` call
+  `FlushUpdates()` at the start. `GltfActor.Update` and `GltfActor.Draw` flush too.
+  GPU work therefore happens on the thread that owns the device.
+- `UpdateNode(index, GltfNode)`: copies transform, visibility, skin and mesh link;
+  recomputes world transforms.
+- `UpdateDocumentNode(document, nodeId)`: same, plus that node's morph weights.
+- `SetNodeMorphWeights(runtimeMeshIndex, weights)`.
+- `UpdateMaterial(materialIndex)` and `UpdateAllMaterials()`: re-resolve materials from
+  Core through the loader hook.
+- `UpdateImage(imageIndex, GltfImage)`: decodes new bytes on the device, swaps the
+  texture, re-applies every material that names the image, disposes the old texture.
+- `UpdateGeometry(mesh, vertices, indices, morphTargets, weights)` and
+  `UpdatePrimitive(document, meshId, primitiveId, nodeId)`: converts Core data, makes a
+  new GPU buffer pair on the device, applies morph weights, releases the old pair when
+  no other mesh uses it.
+- `PruneGeometryBuffers()`: releases unused GPU geometry buffers.
+- `MeshesForDocument(meshId, primitiveId, nodeId)`: finds runtime mesh instances by
+  document id. `RuntimeMesh` now carries `DocumentNodeId`, `DocumentMeshId` and
+  `DocumentPrimitiveId`.
+
+The loader sets `Device`, `ConvertVertices` and `ReloadImage` hooks on every model it
+builds. A hand-built `RuntimeModel` throws a clear error when a hook is missing.
+
+Covered by CPU-only tests (no GraphicsDevice): queue order and drain, node copy,
+material and image hook dispatch, geometry and morph array replacement, actor flush.
+Not yet covered by a GPU proof: real buffer upload, texture decode and old-resource
+release on a device. That proof belongs with the GPU proof demo.
+
 ## Phase 2 result
 
 `GltfDocument.Save.cs` adds the lossless GLB save: `SaveGlb(path)`, `Save(stream)`,

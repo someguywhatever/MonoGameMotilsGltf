@@ -245,6 +245,11 @@ namespace MonoGame.Motils.Gltf.Runtime
         public string Name { get; set; }
         public int MeshIndex { get; set; }
 
+        // Document ids copied from the Core GltfMesh entry, so updates can find this mesh.
+        public int DocumentNodeId { get; set; } = -1;
+        public int DocumentMeshId { get; set; } = -1;
+        public int DocumentPrimitiveId { get; set; } = -1;
+
         public List<RuntimeMorphTarget> MorphTargets { get; set; }
         public float[] MorphWeights { get; set; }
         public float[] MorphRestWeights { get; set; }

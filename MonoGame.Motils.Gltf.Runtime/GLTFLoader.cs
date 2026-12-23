@@ -57,7 +57,9 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             CreateNodes(core, model);
             CreateSkins(core, model);
-            CreateMeshes(core, model, imageTextures);
+            // Kept for the life of the model so later geometry updates convert into the same cache.
+            var vertexCache = new Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]>();
+            CreateMeshes(core, model, imageTextures, vertexCache);
             CreateAnimations(core, model);
 
             var roots = new List<int>(core.RootNodeIndices ?? new List<int>());
@@ -83,6 +85,10 @@ namespace MonoGame.Motils.Gltf.Runtime
                 mesh.TechniqueName = SelectTechnique(mesh);
                 model.RecomputeRequirements();
             };
+
+            model.Device = _graphicsDevice;
+            model.ConvertVertices = source => ConvertVertices(source, vertexCache);
+            model.ReloadImage = (imageIndex, image) => ReloadImage(model, core, imageTextures, imageIndex, image);
 
             CreateLights(core, model);
             CreateVariants(core, model);
@@ -244,15 +250,13 @@ namespace MonoGame.Motils.Gltf.Runtime
         }
 
         private static void CreateMeshes(GltfModel core, RuntimeModel model,
-            Dictionary<int, Texture2D> imageTextures)
+            Dictionary<int, Texture2D> imageTextures,
+            Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]> vertexCache)
         {
             if (core.Meshes == null) return;
 
             // Core shares its vertex array between node instances of a non-morph mesh. Keep that
             // sharing so one GPU vertex array and one GPU buffer pair serves every instance.
-            var vertexCache =
-                new Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]>();
-
             foreach (GltfMesh source in core.Meshes)
             {
                 if (source == null || source.Vertices == null || source.Indices == null) continue;
@@ -272,6 +276,9 @@ namespace MonoGame.Motils.Gltf.Runtime
                     MaterialIndex = source.MaterialIndex,
                     MaterialName = source.MaterialName,
                     DefaultMaterialIndex = source.DefaultMaterialIndex,
+                    DocumentNodeId = source.DocumentNodeId,
+                    DocumentMeshId = source.DocumentMeshId,
+                    DocumentPrimitiveId = source.DocumentPrimitiveId,
                     HasDeclaredNormals = source.HasDeclaredNormals,
                     HasTexCoord0 = source.HasTexCoord0,
                     HasTexCoord1 = source.HasTexCoord1,
@@ -1355,6 +1362,101 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         private static byte ToByte255(float value) =>
             (byte)MathHelper.Clamp(value * 255f + 0.5f, 0f, 255f);
+
+        // ---- image replacement -------------------------------------------------------------
+
+        // Decodes the image's new bytes, swaps the texture in the shared image table and
+        // re-applies every material that names the image. The old texture is disposed when
+        // nothing else in the model still points at it.
+        private void ReloadImage(RuntimeModel model, GltfModel core,
+            Dictionary<int, Texture2D> imageTextures, int imageIndex, GltfImage image)
+        {
+            if (image == null || image.Bytes == null || image.Bytes.Length == 0)
+                throw new ArgumentException($"Image {imageIndex} has no encoded data.", nameof(image));
+
+            Texture2D replacement;
+            using (var stream = new MemoryStream(image.Bytes))
+                replacement = TextureDecode.Decode(_graphicsDevice, stream);
+            replacement.Name = image.Name ?? $"Image_{imageIndex}";
+
+            imageTextures.TryGetValue(imageIndex, out Texture2D old);
+            imageTextures[imageIndex] = replacement;
+            model.AddTexture(imageIndex, replacement);
+
+            foreach (int materialIndex in MaterialsUsingImage(core, imageIndex))
+            {
+                foreach (RuntimeMesh mesh in model.Meshes)
+                {
+                    if (mesh.MaterialIndex != materialIndex) continue;
+                    ApplyMaterial(mesh, core, core.Materials[materialIndex], imageTextures);
+                    mesh.TechniqueName = SelectTechnique(mesh);
+                }
+            }
+
+            if (old != null && !ReferenceEquals(old, replacement) && !old.IsDisposed)
+            {
+                bool stillUsed = false;
+                foreach (KeyValuePair<int, Texture2D> pair in imageTextures)
+                    if (ReferenceEquals(pair.Value, old)) { stillUsed = true; break; }
+                if (!stillUsed) old.Dispose();
+            }
+
+            Log.Line($"[runtime] replaced image [{imageIndex}] '{replacement.Name}' ({replacement.Width}x{replacement.Height})");
+        }
+
+        // Material indices whose texture references resolve to this image.
+        private static List<int> MaterialsUsingImage(GltfModel core, int imageIndex)
+        {
+            var result = new List<int>();
+            if (core.Materials == null || core.Textures == null) return result;
+
+            foreach (GltfMaterial material in core.Materials)
+            {
+                if (material == null) continue;
+
+                bool uses = false;
+                foreach (GltfTextureRef reference in EnumerateTextureRefs(material))
+                {
+                    if (reference == null || !reference.HasTexture) continue;
+                    if (reference.TextureIndex < 0 || reference.TextureIndex >= core.Textures.Count) continue;
+                    GltfTexture texture = core.Textures[reference.TextureIndex];
+                    if (texture != null && texture.Source == imageIndex)
+                    {
+                        uses = true;
+                        break;
+                    }
+                }
+
+                if (uses) result.Add(material.MaterialIndex);
+            }
+
+            return result;
+        }
+
+        private static IEnumerable<GltfTextureRef> EnumerateTextureRefs(GltfMaterial m)
+        {
+            yield return m.BaseColorTexture;
+            yield return m.NormalTexture;
+            yield return m.MetallicRoughnessTexture;
+            yield return m.EmissiveTexture;
+            yield return m.OcclusionTexture;
+            yield return m.SpecularColorTexture;
+            yield return m.SpecularWeightTexture;
+            yield return m.ClearcoatTexture;
+            yield return m.ClearcoatRoughnessTexture;
+            yield return m.ClearcoatNormalTexture;
+            yield return m.SheenColorTexture;
+            yield return m.SheenRoughnessTexture;
+            yield return m.IridescenceTexture;
+            yield return m.IridescenceThicknessTexture;
+            yield return m.AnisotropyTexture;
+            yield return m.TransmissionTexture;
+            yield return m.ThicknessTexture;
+            yield return m.DiffuseTransmissionColorTexture;
+            yield return m.DiffuseTransmissionFactorTexture;
+            yield return m.SpecGlossDiffuseTexture;
+            yield return m.SpecGlossTexture;
+        }
 
         // ---- technique selection ------------------------------------------------------------
 

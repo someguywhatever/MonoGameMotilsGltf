@@ -49,6 +49,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Save_MaterialBaseColor_RoundTrips", MaterialBaseColorRoundTrip);
 
             DocumentTests.RunAll(_root, _models);
+            RuntimeUpdateTests.RunAll();
 
             return Harness.Summary();
         }

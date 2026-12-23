@@ -396,11 +396,26 @@ namespace MonoGame.Motils.Gltf.Runtime
             return new BoundingBox(min, max);
         }
 
+        // Applies queued model updates for every actor on the calling thread. Called at the
+        // start of Update and Draw, so GPU work happens on the thread that owns the device.
+        // Returns the number of updates applied.
+        public int FlushUpdates()
+        {
+            int applied = 0;
+            foreach (GltfActor actor in _actors)
+                if (actor?.Model != null) applied += actor.Model.ApplyPendingUpdates();
+            if (CurrentActor != null && !_actors.Contains(CurrentActor))
+                applied += CurrentActor.Model.ApplyPendingUpdates();
+            return applied;
+        }
+
         // Updates the default camera input when mouse input is on. Call once per frame.
         // Actor animation clocks advance in GltfActor.Update.
         public void Update(GameTime gameTime)
         {
-            if (_disposed || Window == null || !Camera.EnableInput) return;
+            if (_disposed) return;
+            FlushUpdates();
+            if (Window == null || !Camera.EnableInput) return;
 
             MouseState mouse = Mouse.GetState();
             if (!_mousePrimed)
@@ -421,6 +436,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         public void Draw()
         {
             if (_disposed) return;
+            FlushUpdates();
 
             if (_actors.Count == 0)
             {

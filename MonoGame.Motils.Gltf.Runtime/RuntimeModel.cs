@@ -33,7 +33,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         }
     }
 
-    public class RuntimeModel
+    public partial class RuntimeModel
     {
         private string _name;
         private readonly List<RuntimeNode> _nodes = new List<RuntimeNode>();

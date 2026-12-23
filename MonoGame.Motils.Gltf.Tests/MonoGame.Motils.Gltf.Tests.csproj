@@ -11,8 +11,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- CPU-only tests for Core. No packages, no GPU, no MonoGame. -->
+    <!-- CPU-only tests. No packages and no GraphicsDevice. Runtime tests use CPU types only. -->
     <ProjectReference Include="..\MonoGame.Motils.Gltf.Core\MonoGame.Motils.Gltf.Core.csproj" />
+    <ProjectReference Include="..\MonoGame.Motils.Gltf.Runtime\MonoGame.Motils.Gltf.Runtime.csproj" />
+    <!-- Compile reference for the Runtime CPU types (Vector3, Matrix). No GraphicsDevice is made. -->
+    <PackageReference Include="MonoGame.Framework.Native" Version="3.8.5.1" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>

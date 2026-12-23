@@ -129,9 +129,10 @@ namespace MonoGame.Motils.Gltf.Runtime
             return this;
         }
 
-        // Advances the animation clock. Call once per frame.
+        // Applies queued model updates, then advances the animation clock. Call once per frame.
         public void Update(GameTime gameTime)
         {
+            _model.ApplyPendingUpdates();
             _model.Update(gameTime);
         }
 
@@ -166,6 +167,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         public void Draw(GltfRenderer renderer, Matrix view, Matrix projection, Vector3 cameraPosition)
         {
             if (renderer == null) throw new ArgumentNullException(nameof(renderer));
+            _model.ApplyPendingUpdates();
             renderer.Draw(_model, view, projection, cameraPosition, World);
         }
 
