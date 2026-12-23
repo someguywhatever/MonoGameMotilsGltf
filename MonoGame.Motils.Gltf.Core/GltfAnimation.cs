@@ -108,6 +108,9 @@ namespace MonoGame.Motils.Gltf.Core
     {
         public string Name { get; set; }
 
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
+
         // Keyframes can start below zero; StartTime carries the clip's own origin.
         public float StartTime { get; set; }
         public float Duration { get; set; }

@@ -311,6 +311,102 @@ namespace MonoGame.Motils.Gltf.Core
             return true;
         }
 
+        // Extracts a set of triangles into compacted vertex, index and morph target arrays.
+        // Vertices that no selected triangle uses are dropped, and vertices keep their
+        // relative order. Every vertex field (position, normal, tangent, colour, UV sets,
+        // skin data) is copied unchanged.
+        public static void ExtractTriangles(GltfVertex[] vertices, int[] indices, List<GltfMorphTarget> morphTargets,
+            IList<int> triangleIndices, out GltfVertex[] outVertices, out int[] outIndices, out List<GltfMorphTarget> outMorphTargets)
+        {
+            if (vertices == null || vertices.Length == 0) throw new ArgumentException("Vertices are required.", nameof(vertices));
+            if (indices == null || indices.Length == 0) throw new ArgumentException("Indices are required.", nameof(indices));
+            if (indices.Length % 3 != 0)
+                throw new ArgumentException("Triangle indices are required: the index count must be a multiple of 3.", nameof(indices));
+            if (triangleIndices == null) throw new ArgumentNullException(nameof(triangleIndices));
+
+            int triangleCount = indices.Length / 3;
+            var seenTriangles = new HashSet<int>();
+            foreach (int triangle in triangleIndices)
+            {
+                if (triangle < 0 || triangle >= triangleCount)
+                    throw new ArgumentOutOfRangeException(nameof(triangleIndices),
+                        $"Triangle {triangle} is outside 0..{triangleCount - 1}.");
+                if (!seenTriangles.Add(triangle))
+                    throw new ArgumentException($"Triangle {triangle} appears more than once.", nameof(triangleIndices));
+            }
+
+            var used = new bool[vertices.Length];
+            foreach (int triangle in triangleIndices)
+            {
+                for (int c = 0; c < 3; c++)
+                {
+                    int index = indices[triangle * 3 + c];
+                    if (!ValidIndex(index, vertices.Length))
+                        throw new ArgumentException($"Index {index} is outside 0..{vertices.Length - 1}.");
+                    used[index] = true;
+                }
+            }
+
+            var remap = new int[vertices.Length];
+            int kept = 0;
+            for (int i = 0; i < used.Length; i++)
+            {
+                if (!used[i])
+                {
+                    remap[i] = -1;
+                    continue;
+                }
+                remap[i] = kept++;
+            }
+
+            outVertices = new GltfVertex[kept];
+            for (int i = 0; i < vertices.Length; i++)
+                if (remap[i] >= 0) outVertices[remap[i]] = vertices[i];
+
+            outIndices = new int[triangleIndices.Count * 3];
+            int at = 0;
+            foreach (int triangle in triangleIndices)
+            {
+                for (int c = 0; c < 3; c++)
+                    outIndices[at++] = remap[indices[triangle * 3 + c]];
+            }
+
+            outMorphTargets = null;
+            if (morphTargets != null)
+            {
+                outMorphTargets = new List<GltfMorphTarget>(morphTargets.Count);
+                foreach (GltfMorphTarget target in morphTargets)
+                {
+                    if (target == null)
+                    {
+                        outMorphTargets.Add(null);
+                        continue;
+                    }
+
+                    var copy = new GltfMorphTarget { Name = target.Name };
+                    if (target.Positions != null)
+                    {
+                        if (target.Positions.Length != vertices.Length)
+                            throw new InvalidOperationException("Morph target position count does not match the vertex count.");
+                        var positions = new Vector3[kept];
+                        for (int i = 0; i < vertices.Length; i++)
+                            if (remap[i] >= 0) positions[remap[i]] = target.Positions[i];
+                        copy.Positions = positions;
+                    }
+                    if (target.Normals != null)
+                    {
+                        if (target.Normals.Length != vertices.Length)
+                            throw new InvalidOperationException("Morph target normal count does not match the vertex count.");
+                        var normals = new Vector3[kept];
+                        for (int i = 0; i < vertices.Length; i++)
+                            if (remap[i] >= 0) normals[remap[i]] = target.Normals[i];
+                        copy.Normals = normals;
+                    }
+                    outMorphTargets.Add(copy);
+                }
+            }
+        }
+
         private static bool ValidIndex(int index, int length) => index >= 0 && index < length;
 
         private static Vector3 NormalizeOrZero(Vector3 value)

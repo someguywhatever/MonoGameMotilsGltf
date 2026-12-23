@@ -71,6 +71,7 @@ namespace MonoGame.Motils.Gltf.Core
             var material = new GltfMaterial
             {
                 MaterialIndex = index,
+                EditId = NewEditId(),
                 SourceMaterialIndex = -1,
                 Name = name ?? $"Material_{index}"
             };
@@ -121,6 +122,7 @@ namespace MonoGame.Motils.Gltf.Core
             }
 
             Model.Materials.RemoveAt(materialIndex);
+            _identityChanged = true;
             for (int i = materialIndex; i < Model.Materials.Count; i++)
                 Model.Materials[i].MaterialIndex = i;
 
@@ -166,6 +168,7 @@ namespace MonoGame.Motils.Gltf.Core
             Model.Textures.Add(new GltfTexture
             {
                 Index = index,
+                EditId = NewEditId(),
                 SourceTextureIndex = -1,
                 Name = name ?? $"Texture_{index}",
                 Source = imageIndex,
@@ -195,6 +198,7 @@ namespace MonoGame.Motils.Gltf.Core
                     $"Texture {textureIndex} is used by {uses} material reference(s). Clear those references first.");
 
             Model.Textures.RemoveAt(textureIndex);
+            _identityChanged = true;
             for (int i = textureIndex; i < Model.Textures.Count; i++)
                 Model.Textures[i].Index = i;
 

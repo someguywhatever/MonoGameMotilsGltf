@@ -16,6 +16,10 @@ namespace MonoGame.Motils.Gltf.Core
         internal readonly List<GltfDocumentNode> ChildList = new List<GltfDocumentNode>();
 
         public int Id { get; internal set; }
+
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
+
         public GltfNode Node { get; internal set; }
         public GltfDocumentMesh Mesh { get; internal set; }
         public GltfDocumentNode Parent { get; internal set; }
@@ -45,6 +49,10 @@ namespace MonoGame.Motils.Gltf.Core
     public sealed class GltfDocumentMesh
     {
         public int Id { get; internal set; }
+
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
+
         public string Name { get; set; }
 
         // The glTF mesh index in the file, or an allocated free index for an added mesh.
@@ -64,6 +72,10 @@ namespace MonoGame.Motils.Gltf.Core
     public sealed class GltfDocumentPrimitive
     {
         public int Id { get; internal set; }
+
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
+
         public GltfDocumentMesh Mesh { get; internal set; }
 
         // The glTF primitive index in the source mesh.
@@ -317,16 +329,39 @@ namespace MonoGame.Motils.Gltf.Core
                 document._nodes.Add(wrapper);
             }
 
-            // Parent links come from the loader's ParentIndex.
+            // Parent links come from the loader's ParentIndex. Child order comes from the
+            // source JSON children array when present, so a reload keeps the authored order.
             for (int i = 0; i < document._nodes.Count; i++)
             {
                 GltfDocumentNode wrapper = document._nodes[i];
                 int parentIndex = wrapper.Node.ParentIndex;
                 if (parentIndex >= 0 && parentIndex < document._nodes.Count && parentIndex != i)
-                {
                     wrapper.Parent = document._nodes[parentIndex];
-                    document._nodes[parentIndex].ChildList.Add(wrapper);
+            }
+
+            JsonArray sourceNodes = rootJson?["nodes"] as JsonArray;
+            for (int i = 0; i < document._nodes.Count; i++)
+            {
+                GltfDocumentNode wrapper = document._nodes[i];
+                if (sourceNodes != null && wrapper.SourceNodeIndex >= 0 && wrapper.SourceNodeIndex < sourceNodes.Count &&
+                    sourceNodes[wrapper.SourceNodeIndex] is JsonObject sourceNode &&
+                    sourceNode["children"] is JsonArray children)
+                {
+                    int[] childIndices = ReadIntArray(children);
+                    if (childIndices != null)
+                    {
+                        foreach (int childIndex in childIndices)
+                        {
+                            if (childIndex < 0 || childIndex >= document._nodes.Count) continue;
+                            GltfDocumentNode child = document._nodes[childIndex];
+                            if (child.Parent == wrapper && !wrapper.ChildList.Contains(child))
+                                wrapper.ChildList.Add(child);
+                        }
+                    }
                 }
+                foreach (GltfDocumentNode candidate in document._nodes)
+                    if (candidate.Parent == wrapper && !wrapper.ChildList.Contains(candidate))
+                        wrapper.ChildList.Add(candidate);
             }
 
             // Scene roots, in the order the model names them.
@@ -356,6 +391,9 @@ namespace MonoGame.Motils.Gltf.Core
             int sourceAnimations = rootJson?["animations"] is JsonArray animationArray ? animationArray.Count : 0;
             for (int i = 0; i < model.Animations.Count; i++)
                 model.Animations[i].SourceAnimationIndex = i < sourceAnimations ? i : -1;
+
+            // Assign persistent editor identities before the document is used.
+            document.LoadEditorIdentity();
 
             // Rebuild the Runtime view from the document and prove it matches the loader's view.
             document.SyncFromDocument(new List<GltfMesh>(model.Meshes));
@@ -390,6 +428,7 @@ namespace MonoGame.Motils.Gltf.Core
             var wrapper = new GltfDocumentNode
             {
                 Id = NewId(),
+                EditId = NewEditId(),
                 Node = new GltfNode
                 {
                     Name = name ?? $"Node_{_nodes.Count}",
@@ -502,6 +541,7 @@ namespace MonoGame.Motils.Gltf.Core
             node.ChildList.Clear();
             node.Parent = null;
             _nodes.Remove(node);
+            _identityChanged = true;
 
             RemapAnimationsAfterRemoval(removedIndex);
             SyncFromDocument();
@@ -537,40 +577,7 @@ namespace MonoGame.Motils.Gltf.Core
             if (node == null) throw new ArgumentException($"No node with id {nodeId}.", nameof(nodeId));
             if (node.Mesh == null) throw new InvalidOperationException($"Node {nodeId} has no mesh.");
 
-            GltfDocumentMesh source = node.Mesh;
-            var copy = new GltfDocumentMesh
-            {
-                Id = NewId(),
-                Name = source.Name,
-                SourceMeshIndex = AllocateMeshIndex(),
-                IsSourceBacked = false,
-                DefaultMorphWeights = source.DefaultMorphWeights != null ? (float[])source.DefaultMorphWeights.Clone() : null
-            };
-
-            foreach (GltfDocumentPrimitive primitive in source.Primitives)
-            {
-                copy.Primitives.Add(new GltfDocumentPrimitive
-                {
-                    Id = NewId(),
-                    Mesh = copy,
-                    SourcePrimitiveIndex = primitive.SourcePrimitiveIndex,
-                    Vertices = (GltfVertex[])primitive.Vertices.Clone(),
-                    Indices = (int[])primitive.Indices.Clone(),
-                    MorphTargets = CloneMorphTargets(primitive.MorphTargets),
-                    MaterialIndex = primitive.MaterialIndex,
-                    MaterialName = primitive.MaterialName,
-                    HasDeclaredNormals = primitive.HasDeclaredNormals,
-                    HasTexCoord0 = primitive.HasTexCoord0,
-                    HasTexCoord1 = primitive.HasTexCoord1,
-                    HasVertexColors = primitive.HasVertexColors,
-                    HasDeclaredTangents = primitive.HasDeclaredTangents,
-                    HasSkinAttributes = primitive.HasSkinAttributes,
-                    VariantMappings = primitive.VariantMappings,
-                    IsSourceBacked = false
-                });
-                copy.Primitives[copy.Primitives.Count - 1].MarkEdited();
-            }
-
+            GltfDocumentMesh copy = CopyMeshInternal(node.Mesh, node.Mesh.Name);
             _meshes.Add(copy);
             node.Mesh = copy;
             SyncFromDocument();
@@ -584,6 +591,7 @@ namespace MonoGame.Motils.Gltf.Core
             var mesh = new GltfDocumentMesh
             {
                 Id = NewId(),
+                EditId = NewEditId(),
                 Name = name ?? $"Mesh_{_meshes.Count}",
                 SourceMeshIndex = AllocateMeshIndex(),
                 IsSourceBacked = false
@@ -607,6 +615,7 @@ namespace MonoGame.Motils.Gltf.Core
             var primitive = new GltfDocumentPrimitive
             {
                 Id = NewId(),
+                EditId = NewEditId(),
                 Mesh = mesh,
                 SourcePrimitiveIndex = mesh.Primitives.Count,
                 Vertices = vertices,
@@ -638,6 +647,7 @@ namespace MonoGame.Motils.Gltf.Core
                 throw new InvalidOperationException($"Mesh {mesh.Id} is used by {CountMeshUsers(mesh.Id)} node(s). Detach or remove them first.");
 
             mesh.Primitives.Remove(primitive);
+            _identityChanged = true;
             SyncFromDocument();
         }
 
@@ -650,6 +660,7 @@ namespace MonoGame.Motils.Gltf.Core
             if (users > 0) throw new InvalidOperationException($"Mesh {meshId} is used by {users} node(s). Detach or remove them first.");
 
             _meshes.Remove(mesh);
+            _identityChanged = true;
             SyncFromDocument();
         }
 
@@ -711,6 +722,7 @@ namespace MonoGame.Motils.Gltf.Core
             Model.Images.Add(new GltfImage
             {
                 ImageIndex = index,
+                EditId = NewEditId(),
                 Name = name ?? $"Image_{index}",
                 MimeType = mimeType,
                 Bytes = copy
@@ -909,6 +921,127 @@ namespace MonoGame.Motils.Gltf.Core
                         issues.Add(Error($"Runtime mesh '{entry.Name}' names node {entry.DocumentNodeId} that does not use mesh {owner.Id}."));
                     if (entry.SourceNodeIndex != (node?.Node.Index ?? -1))
                         issues.Add(Error($"Runtime mesh '{entry.Name}' SourceNodeIndex {entry.SourceNodeIndex} does not match node index."));
+                }
+            }
+
+            // Material texture references.
+            for (int m = 0; m < Model.Materials.Count; m++)
+            {
+                GltfMaterial material = Model.Materials[m];
+                if (material == null)
+                {
+                    issues.Add(Error($"Material {m} is null."));
+                    continue;
+                }
+                foreach (MaterialTextureSlot slot in MaterialTextureSlots)
+                {
+                    GltfTextureRef reference = slot.Get(material);
+                    if (reference == null || reference.TextureIndex < 0) continue;
+                    if (reference.TextureIndex >= Model.Textures.Count)
+                        issues.Add(Error($"Material {m} '{material.Name}' texture '{slot.Property}' names texture {reference.TextureIndex}, model has {Model.Textures.Count} textures."));
+                }
+            }
+
+            // Texture to image and sampler references.
+            for (int t = 0; t < Model.Textures.Count; t++)
+            {
+                GltfTexture texture = Model.Textures[t];
+                if (texture == null)
+                {
+                    issues.Add(Error($"Texture {t} is null."));
+                    continue;
+                }
+                if (texture.Index != t)
+                    issues.Add(Error($"Texture {t} has index {texture.Index}."));
+                if (texture.Source.HasValue && (texture.Source.Value < 0 || texture.Source.Value >= Model.Images.Count))
+                    issues.Add(Error($"Texture {t} names image {texture.Source.Value}, model has {Model.Images.Count} images."));
+                if (texture.Sampler.HasValue && (texture.Sampler.Value < 0 || texture.Sampler.Value >= Model.Samplers.Count))
+                    issues.Add(Error($"Texture {t} names sampler {texture.Sampler.Value}, model has {Model.Samplers.Count} samplers."));
+            }
+
+            for (int i = 0; i < Model.Images.Count; i++)
+            {
+                if (Model.Images[i] == null) issues.Add(Error($"Image {i} is null."));
+                else if (Model.Images[i].ImageIndex != i)
+                    issues.Add(Error($"Image {i} has index {Model.Images[i].ImageIndex}."));
+            }
+
+            // Skin joints, inverse bind matrices and skeleton root.
+            foreach (GltfSkin skin in Model.Skins)
+            {
+                if (skin == null)
+                {
+                    issues.Add(Error("A skin entry is null."));
+                    continue;
+                }
+                int joints = skin.JointIndices?.Count ?? 0;
+                if (skin.JointIndices != null)
+                {
+                    for (int j = 0; j < skin.JointIndices.Count; j++)
+                    {
+                        int joint = skin.JointIndices[j];
+                        if (joint < 0 || joint >= _nodes.Count)
+                        {
+                            issues.Add(Error($"Skin '{skin.Name}' joint {j} names node {joint}, model has {_nodes.Count} nodes."));
+                            break;
+                        }
+                    }
+                }
+                if (skin.InverseBindMatrices != null && skin.InverseBindMatrices.Count > 0 &&
+                    skin.InverseBindMatrices.Count != joints)
+                    issues.Add(Error($"Skin '{skin.Name}' has {skin.InverseBindMatrices.Count} inverse bind matrices for {joints} joints."));
+                if (skin.SkeletonRootIndex.HasValue &&
+                    (skin.SkeletonRootIndex.Value < 0 || skin.SkeletonRootIndex.Value >= _nodes.Count))
+                    issues.Add(Error($"Skin '{skin.Name}' skeleton root {skin.SkeletonRootIndex.Value} is outside 0..{_nodes.Count - 1}."));
+            }
+
+            // Animation channel targets, including KHR_animation_pointer targets.
+            foreach (GltfAnimation animation in Model.Animations)
+            {
+                if (animation == null)
+                {
+                    issues.Add(Error("An animation entry is null."));
+                    continue;
+                }
+                foreach (GltfAnimationChannel channel in animation.Channels)
+                {
+                    if (channel == null)
+                    {
+                        issues.Add(Error($"Animation '{animation.Name}' has a null channel."));
+                        continue;
+                    }
+                    if (channel.Pointer != null)
+                    {
+                        if (TryParsePointerIndex(channel.Pointer, "/nodes/", out int pointerNode) && pointerNode >= _nodes.Count)
+                            issues.Add(Error($"Animation '{animation.Name}' pointer '{channel.Pointer}' names node {pointerNode}, model has {_nodes.Count} nodes."));
+                        if (TryParsePointerIndex(channel.Pointer, "/materials/", out int pointerMaterial) && pointerMaterial >= Model.Materials.Count)
+                            issues.Add(Error($"Animation '{animation.Name}' pointer '{channel.Pointer}' names material {pointerMaterial}, model has {Model.Materials.Count} materials."));
+                        if (channel.PointerIsVisibility && channel.PointerNodeIndex < 0)
+                            issues.Add(Error($"Animation '{animation.Name}' visibility pointer has no target node."));
+                        if (channel.PointerIsVisibility && channel.PointerNodeIndex >= _nodes.Count)
+                            issues.Add(Error($"Animation '{animation.Name}' visibility pointer names node {channel.PointerNodeIndex}, model has {_nodes.Count} nodes."));
+                        if (channel.PointerMaterial >= Model.Materials.Count)
+                            issues.Add(Error($"Animation '{animation.Name}' pointer names material {channel.PointerMaterial}, model has {Model.Materials.Count} materials."));
+                    }
+                    else if (channel.NodeIndex >= _nodes.Count)
+                    {
+                        issues.Add(Error($"Animation '{animation.Name}' channel '{channel.Path}' names node {channel.NodeIndex}, model has {_nodes.Count} nodes."));
+                    }
+                }
+            }
+
+            // Variant mappings name materials too.
+            foreach (GltfDocumentMesh mesh in _meshes)
+            {
+                foreach (GltfDocumentPrimitive primitive in mesh.Primitives)
+                {
+                    if (primitive.VariantMappings == null) continue;
+                    foreach (GltfVariantMapping mapping in primitive.VariantMappings)
+                    {
+                        if (mapping == null) continue;
+                        if (mapping.Material < 0 || mapping.Material >= Model.Materials.Count)
+                            issues.Add(Error($"Primitive id {primitive.Id} variant mapping names material {mapping.Material}, model has {Model.Materials.Count} materials."));
+                    }
                 }
             }
 

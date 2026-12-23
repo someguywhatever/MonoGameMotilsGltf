@@ -154,6 +154,8 @@ namespace MonoGame.Motils.Gltf.Core
     public class GltfMaterial
     {
         public int MaterialIndex { get; set; }
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
         // Position in the source JSON materials list, or -1 for a material added by the document.
         public int SourceMaterialIndex { get; internal set; } = -1;
         public string Name { get; set; }
@@ -249,6 +251,8 @@ namespace MonoGame.Motils.Gltf.Core
     public sealed class GltfImage
     {
         public int ImageIndex { get; set; }
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
         public string Name { get; set; }
         public string MimeType { get; set; }
         public byte[] Bytes { get; set; }
@@ -258,6 +262,8 @@ namespace MonoGame.Motils.Gltf.Core
     public sealed class GltfTexture
     {
         public int Index { get; set; }
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
         // Position in the source JSON textures list, or -1 for a texture added by the document.
         public int SourceTextureIndex { get; internal set; } = -1;
         public string Name { get; set; }

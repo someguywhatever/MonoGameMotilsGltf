@@ -71,6 +71,24 @@ namespace MonoGame.Motils.Gltf.Runtime
             return BuildModel(core, new Dictionary<int, Texture2D>());
         }
 
+        // Builds a RuntimeModel from the document's current model and binds it to the
+        // document, so CheckDocumentSync can report in-place updates versus reloads.
+        public RuntimeModel Load(GltfDocument document)
+        {
+            if (document == null) throw new ArgumentNullException(nameof(document));
+            RuntimeModel model = Load(document.Model);
+            model.BindDocument(document);
+            return model;
+        }
+
+        internal RuntimeModel LoadCpu(GltfDocument document)
+        {
+            if (document == null) throw new ArgumentNullException(nameof(document));
+            RuntimeModel model = LoadCpu(document.Model);
+            model.BindDocument(document);
+            return model;
+        }
+
         public RuntimeModel Load(GltfModel core)
         {
             if (core == null) throw new ArgumentNullException(nameof(core));

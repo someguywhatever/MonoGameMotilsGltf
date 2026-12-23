@@ -16,25 +16,51 @@ namespace MonoGame.Motils.Gltf.Core
     // A save with no changes returns the original file bytes exactly.
     public sealed partial class GltfDocument
     {
-        public void SaveGlb(string filePath)
+        // Validates and builds the complete GLB first, writes it to a temporary file next to
+        // the destination, then replaces the destination. A failed save leaves the old file
+        // untouched. With compact true, unused accessors and bufferViews are dropped and
+        // the binary chunk is rebuilt from the data still in use.
+        public void SaveGlb(string filePath, bool compact = false)
         {
             if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentNullException(nameof(filePath));
 
-            byte[] bytes = ToGlbBytes();
-            string folder = Path.GetDirectoryName(Path.GetFullPath(filePath));
+            byte[] bytes = ToGlbBytes(compact);
+            string fullPath = Path.GetFullPath(filePath);
+            string folder = Path.GetDirectoryName(fullPath);
             if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
-            File.WriteAllBytes(filePath, bytes);
+
+            string tempPath = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(tempPath, bytes);
+                File.Move(tempPath, fullPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); }
+                catch { }
+                throw;
+            }
         }
 
-        public void Save(Stream stream)
+        // Throws GltfValidationException when the document has validation errors.
+        // Warnings never block a save.
+        public void EnsureValidForSave()
+        {
+            var errors = Validate().Where(i => i.Severity == GltfIssueSeverity.Error).ToList();
+            if (errors.Count > 0) throw new GltfValidationException(errors);
+        }
+
+        public void Save(Stream stream, bool compact = false)
         {
             if (stream == null) throw new ArgumentNullException(nameof(stream));
-            byte[] bytes = ToGlbBytes();
+            byte[] bytes = ToGlbBytes(compact);
             stream.Write(bytes, 0, bytes.Length);
         }
 
-        public byte[] ToGlbBytes()
+        public byte[] ToGlbBytes(bool compact = false)
         {
+            EnsureValidForSave();
             if (_originalBytes == null && SourcePath != null)
                 throw new NotSupportedException("Lossless save is implemented for GLB input files only. Convert the file to GLB first.");
 
@@ -60,11 +86,18 @@ namespace MonoGame.Motils.Gltf.Core
             SaveImages(ctx);
 
             if (ctx.BinChanged) UpdateBuffer(root, (int)ctx.Bin.Length);
+            SaveEditorIdentity(ctx);
 
             if (!ctx.JsonChanged && !ctx.BinChanged && _originalBytes != null)
                 return (byte[])_originalBytes.Clone();
 
-            return WriteGlb(root, ctx.Bin.ToArray());
+            byte[] binBytes = ctx.Bin.ToArray();
+            if (compact)
+            {
+                binBytes = CompactBuffers(root, binBytes);
+                if (binBytes.Length > 0) UpdateBuffer(root, binBytes.Length);
+            }
+            return WriteGlb(root, binBytes);
         }
 
         // ---- save context ------------------------------------------------------------------
@@ -270,6 +303,8 @@ namespace MonoGame.Motils.Gltf.Core
             var attributes = new JsonObject();
             attributes["POSITION"] = AddPositionAccessor(ctx, vertices, withBounds: true);
             attributes["NORMAL"] = AddNormalAccessor(ctx, vertices);
+            if (primitive.HasDeclaredTangents)
+                attributes["TANGENT"] = AddTangentAccessor(ctx, vertices);
 
             if (primitive.HasTexCoord0)
                 attributes["TEXCOORD_0"] = AddVector2Accessor(ctx, vertices, Selectors.TexCoord0);
@@ -283,6 +318,18 @@ namespace MonoGame.Motils.Gltf.Core
                 attributes["WEIGHTS_0"] = AddWeightsAccessor(ctx, vertices);
             }
 
+            // Keep attributes this document does not model (for example a third UV set,
+            // JOINTS_1 or underscore-prefixed data). Their accessors and bufferViews are
+            // still in the file, so their original accessor index stays valid.
+            if (original?["attributes"] is JsonObject originalAttributes)
+            {
+                foreach (KeyValuePair<string, JsonNode> pair in originalAttributes)
+                {
+                    if (RegeneratedAttributes.Contains(pair.Key)) continue;
+                    attributes[pair.Key] = pair.Value != null ? pair.Value.DeepClone() : null;
+                }
+            }
+
             json["attributes"] = attributes;
             json["indices"] = AddIndicesAccessor(ctx, primitive.Indices);
 
@@ -291,14 +338,21 @@ namespace MonoGame.Motils.Gltf.Core
             if (primitive.HasMorphTargets)
             {
                 var targets = new JsonArray();
-                foreach (GltfMorphTarget target in primitive.MorphTargets)
+                JsonArray originalTargets = original?["targets"] as JsonArray;
+                for (int t = 0; t < primitive.MorphTargets.Count; t++)
                 {
+                    GltfMorphTarget target = primitive.MorphTargets[t];
                     if (target == null)
                     {
                         targets.Add(new JsonObject());
                         continue;
                     }
-                    var targetJson = new JsonObject();
+                    JsonObject originalTarget = originalTargets != null && t < originalTargets.Count
+                        ? originalTargets[t] as JsonObject
+                        : null;
+                    var targetJson = originalTarget != null ? (JsonObject)originalTarget.DeepClone() : new JsonObject();
+                    targetJson.Remove("POSITION");
+                    targetJson.Remove("NORMAL");
                     if (target.Positions != null)
                         targetJson["POSITION"] = AddVector3Accessor(ctx, target.Positions);
                     if (target.Normals != null)
@@ -364,6 +418,30 @@ namespace MonoGame.Motils.Gltf.Core
                 return c == 0 ? v.X : c == 1 ? v.Y : v.Z;
             });
             return ctx.AddAccessor(bytes, "VEC3", 5126, vertices.Length, 34962);
+        }
+
+        // TANGENT is VEC4: the xyz direction plus handedness (+1 or -1).
+        private static int AddTangentAccessor(SaveContext ctx, GltfVertex[] vertices)
+        {
+            byte[] bytes = new byte[vertices.Length * 16];
+            int at = 0;
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                GltfVertex v = vertices[i];
+                Vector3 tangent = v.Tangent;
+                float handedness = 1f;
+                if (tangent.LengthSquared() > 1e-12f && v.Normal.LengthSquared() > 1e-12f &&
+                    v.BiTangent.LengthSquared() > 1e-12f &&
+                    Vector3.Dot(Vector3.Cross(v.Normal, tangent), v.BiTangent) < 0f)
+                    handedness = -1f;
+
+                WriteFloat(bytes, at, tangent.X);
+                WriteFloat(bytes, at + 4, tangent.Y);
+                WriteFloat(bytes, at + 8, tangent.Z);
+                WriteFloat(bytes, at + 12, handedness);
+                at += 16;
+            }
+            return ctx.AddAccessor(bytes, "VEC4", 5126, vertices.Length, 34962);
         }
 
         private static int AddVector3Accessor(SaveContext ctx, Vector3[] values)
@@ -568,7 +646,6 @@ namespace MonoGame.Motils.Gltf.Core
         {
             JsonArray sourceNodes = ctx.Root["nodes"] as JsonArray;
             int sourceCount = sourceNodes?.Count ?? 0;
-            Dictionary<int, int> nodeMap = BuildNodeMap();
 
             bool sameShape = sourceNodes != null && _nodes.Count == sourceCount &&
                              _nodes.All(n => n.IsSourceBacked && n.SourceNodeIndex == n.Index);
@@ -583,24 +660,19 @@ namespace MonoGame.Motils.Gltf.Core
                 return;
             }
 
+            // The document order can differ from the source order after removal, appending
+            // or reordering. Build the array in document order and reuse each source node
+            // JSON by its source index.
             var array = new JsonArray();
-            for (int old = 0; old < sourceCount; old++)
+            foreach (GltfDocumentNode node in _nodes)
             {
-                if (!nodeMap.TryGetValue(old, out int newIndex)) continue;
-                if (newIndex != array.Count)
-                    throw new InvalidOperationException("Node order changed. Lossless save supports removal and appending, not reordering.");
-                if (sourceNodes[old] is not JsonObject sourceJson)
-                    throw new InvalidDataException($"Source node {old} is not a JSON object.");
+                JsonObject nodeJson;
+                if (node.IsSourceBacked && node.SourceNodeIndex >= 0 && node.SourceNodeIndex < sourceCount &&
+                    sourceNodes[node.SourceNodeIndex] is JsonObject sourceJson)
+                    nodeJson = (JsonObject)sourceJson.DeepClone();
+                else
+                    nodeJson = new JsonObject();
 
-                JsonObject nodeJson = (JsonObject)sourceJson.DeepClone();
-                PatchNodeJson(ctx, nodeJson, _nodes[newIndex]);
-                array.Add(nodeJson);
-            }
-
-            foreach (GltfDocumentNode node in _nodes.OrderBy(n => n.Index))
-            {
-                if (node.SourceNodeIndex >= 0) continue;
-                var nodeJson = new JsonObject();
                 PatchNodeJson(ctx, nodeJson, node);
                 array.Add(nodeJson);
             }
@@ -834,9 +906,14 @@ namespace MonoGame.Motils.Gltf.Core
                         if (nodeMap.TryGetValue(old, out int mapped)) mappedOriginal.Add(mapped);
 
                 // A removed scene node leaves a stale index in the JSON even when the
-                // remaining mapped roots match the document roots.
+                // remaining mapped roots match the document roots. Compare the JSON text
+                // with the current indices too, because a reordered node index can differ
+                // from its source index without changing which nodes are roots.
                 bool sceneNodeRemoved = originalNodes != null && mappedOriginal.Count != originalNodes.Length;
-                if (sceneNodeRemoved || !IntArrayEquals(mappedOriginal.ToArray(), currentRoots))
+                bool jsonMatches = originalNodes == null
+                    ? currentRoots.Count == 0
+                    : IntArrayEquals(originalNodes, currentRoots);
+                if (sceneNodeRemoved || !jsonMatches)
                 {
                     if (currentRoots.Count == 0) scene.Remove("nodes");
                     else scene["nodes"] = IntArray(currentRoots);

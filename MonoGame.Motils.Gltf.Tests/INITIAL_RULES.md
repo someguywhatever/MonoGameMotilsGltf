@@ -50,6 +50,151 @@ redesign. Update this file when a rule changes; do not delete it.
 - Phase 6: debug overlay.
 - Phase 7: animation and geometry edit helpers.
 
+## Editing foundation result (Phase 1 of the workshop plan)
+
+Validation and save safety:
+
+- `GltfDocument.Validate()` now checks the references that matter: material texture
+  links, texture image and sampler links, image and texture indices, skin joints,
+  inverse bind matrix count, skeleton root, animation channel and pointer targets and
+  material variant mappings. Errors block save; warnings do not.
+- `ToGlbBytes()` and `Save(stream)` validate first. `EnsureValidForSave()` throws
+  `GltfValidationException` with the issue list.
+- `SaveGlb(path)` validates, builds the full GLB, writes a temporary file next to the
+  destination and replaces the destination with it. A failed save leaves the old file
+  untouched and leaves no temp file.
+
+Persistent identity:
+
+- `EditId` on nodes, meshes, primitives, materials, textures, images and animations
+  survives save and reload. It is stored in root extras under
+  `MonoGame.Motils.Gltf` -> `editIds` with the next free number.
+- EditIds are document-scoped and are not glTF array indices. Duplicates get new
+  identities, reorder keeps them, removal drops them and they are never reused.
+- An unedited document still saves to its original bytes. A document loaded from a
+  file without identity metadata gets identities in memory; the map is written on the
+  first save that changes content.
+
+Duplication and deletion policies:
+
+- `DuplicateNode(nodeId, independentMesh, name)` copies the whole child hierarchy and
+  inserts the copy directly after the source. The copy shares meshes, materials,
+  textures and skins by default; morph weights, instance transforms, transform and
+  visibility are independent. `independentMesh = true` gives each copied node with a
+  mesh its own mesh copy. Animation channels are not copied; copy them explicitly.
+- `DuplicateMesh` copies geometry and morph arrays and shares materials.
+- `DuplicateMaterial` copies every material value and texture reference.
+- `DuplicateAnimation` copies every channel and key and adds a new clip.
+- Existing deletion rules stay strict: `RemoveMaterial` and `RemoveTexture` reject a
+  used item and report the user count. `RemoveNode` rejects skin joints and skeleton
+  roots and disables channels that target the removed node. `RemoveMesh` and
+  `RemovePrimitive` reject used items.
+
+Reordering:
+
+- `ReorderNodes`, `ReorderPrimitives`, `ReorderMaterials`, `ReorderTextures` and
+  `ReorderAnimations` validate the order as a full permutation.
+- Node reorder remaps parent/child links, scene roots, skin joints and skeleton root,
+  animation channel targets and node pointers. Material reorder remaps primitive
+  assignments, variant mappings and material animation pointers. Texture reorder
+  remaps material texture references.
+- Save reloads reordered nodes, primitives, materials, textures and clips with
+  identical bytes. Node child order is now read from the source JSON children array,
+  and scene root indices are rewritten when a node index changes.
+
+Runtime update/reload contract:
+
+- `GLTFLoader.Load(GltfDocument)` and `LoadCpu(GltfDocument)` bind a `RuntimeModel` to
+  the document. `RuntimeModel.CheckDocumentSync(document)` returns a result with
+  `NeedsReload`, `CanUpdateInPlace` and `ReloadReasons`.
+- In place: node transform, visibility, name and morph weights; primitive geometry;
+  material values and texture references; image bytes; animation clip list edits.
+  Use `UpdateDocumentNode`, `UpdatePrimitive`, `UpdateMaterial` / `UpdateAllMaterials`,
+  `UpdateImage`, `UpdateAnimations`.
+- Reload required: node add/remove/reorder/reparent, node mesh or skin link change,
+  scene root change, mesh or primitive add/remove/reorder, primitive material
+  assignment change, material/texture/image/skin/light list change, skin definition
+  change.
+
+Checked by 8 new CPU tests (validation, save safety, identity, node/content
+duplication, node reorder, list reorders, Runtime sync contract).
+Tests: 122 passed, 0 failed, 0 known gaps.
+
+## Geometry foundation result (Phase 2 of the workshop plan)
+
+Geometry edit and save-back:
+
+- `GltfDocument.SetPrimitiveGeometry(primitiveId, vertices, indices, morphTargets)`
+  checks the relationships first (triangle list, index range, morph target lengths)
+  and adopts the arrays, so the Runtime vertex cache sees fresh data. Null morph
+  targets clear the morph list. Attribute flags on the primitive are kept as set.
+- Edited primitive save now writes `TANGENT` (VEC4: xyz plus handedness ±1 from
+  normal x tangent against bitangent) when `HasDeclaredTangents` is set.
+- Attributes that the document does not model (for example `_CUSTOM`) stay on the
+  edited primitive and its morph targets. They keep pointing at their original
+  accessor. The original accessor and buffer bytes stay in the file unless
+  compaction removes them, and compaction keeps every accessor still referenced.
+
+Primitive creation:
+
+- `MergePrimitives(primitiveIds, materialIndex = -1, name = null)` builds one new
+  primitive in a new, unattached mesh and returns the mesh id. Vertices, indices and
+  morph targets are combined; the flags are the union of the source flags. Source
+  primitives stay intact. Morph target counts must match. Materials are shared only
+  when every source uses the same material or `materialIndex` is given; mixed
+  materials without an override throw. The merged primitive gets new identities and
+  starts with an empty variant mapping list.
+- `SplitPrimitive(primitiveId, triangleIndices, materialIndex = null)` moves the
+  selected triangles to a new primitive in the same mesh. Both sides get compacted
+  vertices and morph targets and the source flags. The new primitive keeps the source
+  material unless `materialIndex` is given (`-1` clears it). Empty, full, duplicate
+  and out-of-range triangle selections are rejected. The mesh edit is shared by
+  every node that uses the mesh.
+- `GltfGeometryEdit.ExtractTriangles` is the shared helper for triangle selection
+  and vertex/morph compaction.
+
+BIN compaction:
+
+- Compaction is explicit: `SaveGlb(path, compact: true)`, `Save(stream, compact: true)`
+  and `ToGlbBytes(compact: true)`. Default saves stay lossless and append-only, and
+  the original-byte promise for unedited documents stays on default saves only.
+- A compact save keeps only used accessors and bufferViews (from meshes, skins,
+  animations, `EXT_mesh_gpu_instancing` and images), repacks the BIN chunk, remaps
+  every accessor and bufferView index, and removes unused arrays. An unedited
+  document with `compact: true` still returns its original bytes.
+- Compaction refuses sparse accessors, more than one buffer, bufferView extensions
+  (`EXT_meshopt_compression`), primitive extensions
+  (`KHR_draco_mesh_compression`) and those extension names in
+  `extensionsUsed`/`extensionsRequired`, with a `NotSupportedException` that names
+  the feature. Non-compact save still works for those documents.
+
+Checked by 7 new CPU tests: geometry edit with all attributes plus save/reload and
+rejected edits; TANGENT and custom attribute preservation; custom attribute through
+compaction; merge rules with mixed material and override; split rules with morph and
+attribute compaction; five repeated edit/save compact/reload rounds (size stays
+bounded, non-compact keeps growing, skin and animations survive); sparse accessor
+refusal with a clear error.
+Tests: 129 passed, 0 failed, 0 known gaps. Full solution build: 0 warnings,
+0 errors.
+
+Known limits of the geometry foundation:
+
+- The loader still does not read `TANGENT` values. It sets `HasDeclaredTangents` and
+  computes tangents from normals and UVs. Saved tangent bytes are valid for other
+  tools.
+- Merge and split work on triangle lists only. They do not build variant mappings for
+  the new/merged primitive.
+- Split and merge do not edit node instances, morph weights or skin data; they change
+  the shared mesh.
+- Compaction supports one GLB buffer without sparse accessors, Draco or meshopt.
+- `RemoveImage`, document light editing and `.gltf` save are still pending.
+
+Confirmed: `GltfModel` has `AddLight` (Core model helper); `GltfDocument` has no light
+editing or save path yet. `RemoveImage` and light document editing are not in Phase 1.
+`Core` geometry helpers still replace vertex arrays on edit so the Runtime vertex
+conversion cache returns fresh arrays; in-place mutation of a shared vertex array can
+return a stale converted array until the array is replaced.
+
 ## Phase 7 result
 
 Geometry helpers (`GltfGeometryEdit.cs`):
@@ -89,8 +234,9 @@ Animation helpers (`GltfAnimationEdit.cs`, `GltfDocument.Animation.cs`):
 
 Known limits of Phase 7:
 
-- Edited primitive save still drops `TANGENT` (Phase 2 limit), so Core tangents from
-  `RecalculateTangents` are regenerated by the loader after reload.
+- Edited primitive save now writes `TANGENT` when `HasDeclaredTangents` is set, so
+  Core tangents from `RecalculateTangents` are no longer lost (fixed in the geometry
+  foundation work). The loader still computes tangents after reload.
 - `RecalculateNormals` does not change morph target normal deltas.
 - Edited or added clips use one sampler per channel (no sampler sharing).
 - Cubicspline tangents for scalar pointer channels are written as zeros because

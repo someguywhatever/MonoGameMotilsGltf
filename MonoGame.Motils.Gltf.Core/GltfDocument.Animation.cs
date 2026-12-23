@@ -19,6 +19,7 @@ namespace MonoGame.Motils.Gltf.Core
             var animation = new GltfAnimation
             {
                 Name = string.IsNullOrEmpty(name) ? "Animation" : name,
+                EditId = NewEditId(),
                 SourceAnimationIndex = -1,
                 IsAdded = true
             };
@@ -30,7 +31,9 @@ namespace MonoGame.Motils.Gltf.Core
         public bool RemoveAnimation(GltfAnimation animation)
         {
             if (animation == null) return false;
-            return Model.Animations.Remove(animation);
+            bool removed = Model.Animations.Remove(animation);
+            if (removed) _identityChanged = true;
+            return removed;
         }
 
         // ---- save ---------------------------------------------------------------------------
@@ -62,6 +65,20 @@ namespace MonoGame.Motils.Gltf.Core
             }
 
             if (usedSource.Count != sourceCount) changed = true;
+            if (!changed)
+            {
+                // An unchanged set in a different order still needs a rebuilt array.
+                for (int i = 0; i < animations.Count; i++)
+                {
+                    GltfAnimation animation = animations[i];
+                    if (animation == null) continue;
+                    if (animation.IsAdded || animation.SourceAnimationIndex != i)
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
             if (!changed) return;
 
             var built = new JsonArray();
