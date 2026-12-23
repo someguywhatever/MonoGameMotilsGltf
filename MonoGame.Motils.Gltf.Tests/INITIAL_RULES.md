@@ -44,6 +44,45 @@ redesign. Update this file when a rule changes; do not delete it.
 - Phase 6: debug overlay.
 - Phase 7: animation and geometry edit helpers.
 
+## Phase 5 result
+
+Camera:
+
+- `GltfDefaultCamera.ProjectionMode` adds orthographic view beside perspective. The
+  orbit camera keeps the same framing height at the target for both modes.
+- `GltfFreeCamera` adds a free-flying camera: position, yaw, pitch, perspective and
+  orthographic modes, `Move(right, up, forward)`, `Look(dx, dy)`, `Zoom(wheel)`,
+  `Frame(bounds, aspect)` and `Update` (W/S/A/D, Space, LeftControl, mouse look, wheel).
+- `GltfCameraMath` (`GltfProjectionMode` enum in the same file) gives the shared
+  conversions: `TryWorldToScreen` (false behind the camera), `ScreenToWorld(screen,
+  depth)` and `ScreenPointToRay`. Depth is [0, 1] from the near plane to the far plane.
+  Both projections work.
+
+Picking:
+
+- `GltfPicker` picks a ray against a model, an actor, an actor list or a `GltfRuntime`.
+  `GltfRuntime.Pick(screenPosition, options)` uses the default camera and viewport.
+- `GltfPickHit` names the actor, model, mesh, mesh index, instance copy, triangle
+  index, hit point and distance. Document ids come from the mesh when present. A
+  bounds-only hit has `TriangleIndex = -1` and `IsBoundsHit = true`.
+- `GltfPickOptions`: `IncludeHidden` also tests nodes hidden by KHR_node_visibility;
+  `TestTriangles = false` tests bounds only; `ActorFilter` skips actors by rule.
+- Transforms match the renderer: skinned meshes use bone matrices and the actor root,
+  other meshes use node world times actor world, and each instanced copy gets its own
+  world matrix. Vertex positions use the current runtime arrays, so morph weights
+  apply. Ray/triangle test is two-sided Moller-Trumbore.
+
+Covered by CPU-only tests (21 new): default camera perspective and orthographic
+projection, world/screen round trips in both modes, behind-camera rejection, screen
+ray equals camera forward, free camera move/look/clamp/frame/zoom, quad triangle hit,
+miss, bounds vs triangle, transformed (moved, rotated, scaled) actor, instanced copies,
+nearest of two actors with one shared model, hidden skip and include, actor filter,
+bounds-only, skinned path, and a screen pixel pick through the default camera.
+
+Not yet covered: a GPU proof demo with visual selection, and input handling on a real
+window. Picking has no acceleration structure; every triangle of every tested copy is
+checked. Back faces are always hit.
+
 ## Phase 4 result
 
 `RuntimeResourcePool.cs` adds `GltfResourcePool`, one per `GLTFLoader`. Models built by

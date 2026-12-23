@@ -13,6 +13,10 @@ namespace MonoGame.Motils.Gltf.Runtime
         public float Pitch { get; set; }
         public float Distance { get; set; } = 5f;
         public float FieldOfView { get; set; } = MathHelper.PiOver4;
+
+        // Perspective is the original view. Orthographic keeps the same framing height at
+        // the camera target: the visible height is 2 * Distance * tan(FieldOfView / 2).
+        public GltfProjectionMode ProjectionMode { get; set; } = GltfProjectionMode.Perspective;
         public float OrbitSensitivity { get; set; } = 0.01f;
         public float ZoomSensitivity { get; set; } = 0.001f;
         public bool EnableInput { get; set; } = true;
@@ -97,6 +101,13 @@ namespace MonoGame.Motils.Gltf.Runtime
             float farthest = distance + BoundsRadius;
             float nearPlane = Math.Max(BoundsRadius * 0.02f, nearest * 0.5f);
             float farPlane = Math.Max(Math.Max(BoundsRadius * 200f, farthest * 1.5f), 100f);
+
+            if (ProjectionMode == GltfProjectionMode.Orthographic)
+            {
+                float fov = MathHelper.Clamp(FieldOfView, 0.01f, MathF.PI - 0.01f);
+                float height = 2f * Math.Max(distance, 1e-4f) * MathF.Tan(fov * 0.5f);
+                return Matrix.CreateOrthographic(height * aspect, height, nearPlane, farPlane);
+            }
 
             return Matrix.CreatePerspectiveFieldOfView(FieldOfView, aspect, nearPlane, farPlane);
         }
