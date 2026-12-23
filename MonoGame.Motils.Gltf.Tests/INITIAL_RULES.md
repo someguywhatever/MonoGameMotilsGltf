@@ -44,6 +44,46 @@ redesign. Update this file when a rule changes; do not delete it.
 - Phase 6: debug overlay.
 - Phase 7: animation and geometry edit helpers.
 
+## Phase 2 result
+
+`GltfDocument.Save.cs` adds the lossless GLB save: `SaveGlb(path)`, `Save(stream)`,
+`ToGlbBytes()` and `CreateNew(name)`. `SetImageData` and `AddImage` take encoded PNG
+or JPEG bytes from the caller; Core checks the magic bytes and mime only.
+
+What the save does:
+
+- No changes: returns the original file bytes exactly (all 15 models tested).
+- Node transform, visibility, name, skin, children, morph weights: only the changed
+  node object is rewritten. Untouched nodes keep their original JSON text. The BIN
+  chunk is untouched.
+- Material edit: only the changed material object is rewritten.
+- Edited primitive (`MarkEdited`): new accessors and bufferViews are appended to the
+  BIN chunk. Original BIN bytes stay as the prefix. Other primitives keep their JSON.
+- `MakeUniqueMesh`, `AddMesh`, `AddPrimitive`, `AddNode`: new JSON objects are added;
+  references and indices are remapped.
+- Node removal: `nodes`, `children`, `scenes`, `skins` and animation channels are
+  remapped. A skin joint or skeleton root cannot be removed (clear error).
+- Images: new bufferViews appended; image JSON gets `mimeType` and `bufferView`.
+- Unknown root extensions and other unknown JSON survive because `RootJson` is used
+  directly, not the typed DTOs.
+- Save, reload, save again gives identical bytes (tested for every edit kind).
+
+Known limits of Phase 2:
+
+- Lossless save is for GLB input files. A `.gltf` document load works, but its save
+  throws `NotSupportedException`.
+- A geometry edit appends new accessors. The old accessors and their binary bytes
+  stay in the file (valid, but the file grows on each geometry edit). Compaction is
+  a later task.
+- An edited primitive drops `TANGENT` and any attributes the document does not
+  model. Runtime computes tangents, so shading stays the same.
+- When any edit changes the JSON, the JSON chunk is reserialised from `RootJson`.
+  Untouched values keep their original number text and structure, but whole-file
+  byte equality is only promised when nothing changed.
+- `.gltf` external buffers and URIs are not converted.
+
+All three Phase 0 known gaps are now fixed and moved into normal tests.
+
 ## Phase 1 result
 
 `GltfDocument.cs` in Core is the document layer beside `GltfModel`. It holds glTF-level
@@ -73,7 +113,7 @@ dotnet run --project MonoGame.Motils.Gltf.Tests -c Release
 only when a model file changes on purpose:
 `dotnet run --project MonoGame.Motils.Gltf.Tests -c Release -- --record`.
 
-Known gaps found at baseline:
+Known gaps found at baseline (all fixed in Phase 2; tests moved into normal runs):
 
 - An unedited save does not keep the original JSON text or binary chunk. `GlbWriter`
   serialises the typed DTOs, so untouched values can change text and layout.

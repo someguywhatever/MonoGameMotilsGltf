@@ -19,6 +19,9 @@ namespace MonoGame.Motils.Gltf.Core
         public GltfNode Node { get; internal set; }
         public GltfDocumentMesh Mesh { get; internal set; }
         public GltfDocumentNode Parent { get; internal set; }
+
+        // Index in the source JSON nodes array, or -1 for a node added after load.
+        public int SourceNodeIndex { get; internal set; } = -1;
         public IReadOnlyList<GltfDocumentNode> Children => ChildList;
 
         // False when this node was added after load and has no matching JSON object yet.
@@ -114,12 +117,18 @@ namespace MonoGame.Motils.Gltf.Core
     // It sits beside GltfModel. Model stays the Runtime-facing view; Model.Meshes
     // (one entry per primitive per node) is rebuilt from this document after each change.
     // The source JSON tree is kept as RootJson for the lossless save work in Phase 2.
-    public sealed class GltfDocument
+    public sealed partial class GltfDocument
     {
         private readonly List<GltfDocumentNode> _nodes = new List<GltfDocumentNode>();
         private readonly List<GltfDocumentNode> _sceneRoots = new List<GltfDocumentNode>();
         private readonly List<GltfDocumentMesh> _meshes = new List<GltfDocumentMesh>();
+        private readonly Dictionary<int, byte[]> _imageBytes = new Dictionary<int, byte[]>();
+        private readonly Dictionary<int, string> _imageMime = new Dictionary<int, string>();
         private int _nextId = 1;
+
+        // Original GLB bytes, kept so a save with no changes returns the file untouched.
+        private byte[] _originalBytes;
+        private byte[] _originalBin;
 
         public GltfModel Model { get; private set; }
 
@@ -143,12 +152,16 @@ namespace MonoGame.Motils.Gltf.Core
             string fullPath = Path.GetFullPath(filePath);
             string extension = Path.GetExtension(fullPath).ToLowerInvariant();
             GltfModel model = new GltfLoader().Load(fullPath);
+            byte[] fileBytes = File.ReadAllBytes(fullPath);
 
-            string jsonText = extension == ".glb"
-                ? ExtractGlbJson(File.ReadAllBytes(fullPath))
-                : File.ReadAllText(fullPath);
+            if (extension == ".glb")
+            {
+                ParseGlbChunks(fileBytes, out string jsonText, out byte[] binChunk);
+                return Build(model, ParseRoot(jsonText), fullPath, fileBytes, binChunk);
+            }
 
-            return Build(model, ParseRoot(jsonText), fullPath);
+            // .gltf input: no lossless GLB pass-through; save is GLB only.
+            return Build(model, ParseRoot(Encoding.UTF8.GetString(fileBytes)), fullPath, null, null);
         }
 
         public static GltfDocument LoadGlb(byte[] fileData, string name = null, string basePath = null)
@@ -156,7 +169,20 @@ namespace MonoGame.Motils.Gltf.Core
             if (fileData == null) throw new ArgumentNullException(nameof(fileData));
 
             GltfModel model = new GltfLoader().LoadGlb(fileData, name, basePath);
-            return Build(model, ParseRoot(ExtractGlbJson(fileData)), null);
+            ParseGlbChunks(fileData, out string jsonText, out byte[] binChunk);
+            return Build(model, ParseRoot(jsonText), null, (byte[])fileData.Clone(), binChunk);
+        }
+
+        // A new empty document. It has no source file and no original bytes.
+        public static GltfDocument CreateNew(string name = "Model")
+        {
+            var model = new GltfModel { Name = name };
+            var document = new GltfDocument
+            {
+                Model = model,
+                RootJson = new JsonObject { ["asset"] = new JsonObject { ["version"] = "2.0" } }
+            };
+            return document;
         }
 
         private static JsonObject ParseRoot(string jsonText)
@@ -167,8 +193,10 @@ namespace MonoGame.Motils.Gltf.Core
             return root;
         }
 
-        private static string ExtractGlbJson(byte[] glb)
+        private static void ParseGlbChunks(byte[] glb, out string jsonText, out byte[] binChunk)
         {
+            jsonText = null;
+            binChunk = null;
             if (glb.Length < 12) throw new InvalidDataException("File too small to be a valid GLB");
             if (Encoding.ASCII.GetString(glb, 0, 4) != "glTF") throw new InvalidDataException("Invalid GLB file: missing glTF magic");
 
@@ -180,19 +208,32 @@ namespace MonoGame.Motils.Gltf.Core
                 int start = offset + 8;
                 if (length < 0 || start + length > glb.Length) break;
 
-                if (type == 0x4E4F534A) return Encoding.UTF8.GetString(glb, start, length);
+                if (type == 0x4E4F534A) jsonText = Encoding.UTF8.GetString(glb, start, length);
+                else if (type == 0x004E4942)
+                {
+                    binChunk = new byte[length];
+                    Array.Copy(glb, start, binChunk, 0, length);
+                }
 
                 int next = start + length;
                 if ((next & 3) != 0) next = (next + 3) & ~3;
                 offset = next;
             }
 
-            throw new InvalidDataException("No JSON chunk found in GLB file");
+            if (jsonText == null) throw new InvalidDataException("No JSON chunk found in GLB file");
         }
 
-        private static GltfDocument Build(GltfModel model, JsonObject rootJson, string sourcePath)
+        private static GltfDocument Build(GltfModel model, JsonObject rootJson, string sourcePath,
+            byte[] originalBytes, byte[] originalBin)
         {
-            var document = new GltfDocument { Model = model, RootJson = rootJson, SourcePath = sourcePath };
+            var document = new GltfDocument
+            {
+                Model = model,
+                RootJson = rootJson,
+                SourcePath = sourcePath,
+                _originalBytes = originalBytes,
+                _originalBin = originalBin
+            };
             var meshBySource = new Dictionary<int, GltfDocumentMesh>();
 
             // Group the loader's primitive-per-node entries back into glTF meshes and primitives.
@@ -246,13 +287,15 @@ namespace MonoGame.Motils.Gltf.Core
                 }
             }
 
-            foreach (GltfNode node in model.Nodes)
+            for (int nodeIndex = 0; nodeIndex < model.Nodes.Count; nodeIndex++)
             {
+                GltfNode node = model.Nodes[nodeIndex];
                 var wrapper = new GltfDocumentNode
                 {
                     Id = document.NewId(),
                     Node = node,
-                    IsSourceBacked = true
+                    IsSourceBacked = true,
+                    SourceNodeIndex = nodeIndex
                 };
 
                 if (node.MeshIndex.HasValue)
@@ -386,6 +429,15 @@ namespace MonoGame.Motils.Gltf.Core
             if (node == null) throw new ArgumentException($"No node with id {nodeId}.", nameof(nodeId));
 
             int removedIndex = node.Node.Index;
+
+            foreach (GltfSkin skin in Model.Skins)
+            {
+                if (skin.JointIndices != null && skin.JointIndices.Contains(removedIndex))
+                    throw new InvalidOperationException($"Node {nodeId} is a joint of skin '{skin.Name}'. Remove it from the skin first.");
+                if (skin.SkeletonRootIndex == removedIndex)
+                    throw new InvalidOperationException($"Node {nodeId} is the skeleton root of skin '{skin.Name}'. Clear the skeleton first.");
+            }
+
             List<GltfDocumentNode> children = new List<GltfDocumentNode>(node.ChildList);
             GltfDocumentNode parent = node.Parent;
 
@@ -564,6 +616,60 @@ namespace MonoGame.Motils.Gltf.Core
         // Rebuilds links, the Runtime view and world transforms after direct edits to
         // document data (for example primitive.Vertices after MarkEdited).
         public void Refresh() => SyncFromDocument();
+
+        // ---- image data --------------------------------------------------------------------
+
+        // Replaces the bytes of an existing image. The caller encodes the image (PNG or JPEG);
+        // Core only checks the magic bytes and stores the data.
+        public void SetImageData(int imageIndex, byte[] bytes, string mimeType)
+        {
+            ValidateImage(imageIndex, bytes, mimeType);
+            GltfImage image = Model.Images.FirstOrDefault(i => i.ImageIndex == imageIndex);
+            if (image == null) throw new ArgumentException($"No image with index {imageIndex}.", nameof(imageIndex));
+
+            image.Bytes = bytes;
+            image.MimeType = mimeType;
+            _imageBytes[imageIndex] = bytes;
+            _imageMime[imageIndex] = mimeType;
+        }
+
+        // Adds a new image from caller-supplied encoded bytes. Returns the image index.
+        public int AddImage(byte[] bytes, string mimeType, string name = null)
+        {
+            int index = Model.Images.Count;
+            ValidateImage(index, bytes, mimeType);
+
+            Model.Images.Add(new GltfImage
+            {
+                ImageIndex = index,
+                Name = name ?? $"Image_{index}",
+                MimeType = mimeType,
+                Bytes = bytes
+            });
+            _imageBytes[index] = bytes;
+            _imageMime[index] = mimeType;
+            return index;
+        }
+
+        private static void ValidateImage(int imageIndex, byte[] bytes, string mimeType)
+        {
+            if (bytes == null || bytes.Length == 0) throw new ArgumentException("Image bytes are required.", nameof(bytes));
+            if (mimeType == "image/png")
+            {
+                if (bytes.Length < 8 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47 ||
+                    bytes[4] != 0x0D || bytes[5] != 0x0A || bytes[6] != 0x1A || bytes[7] != 0x0A)
+                    throw new ArgumentException($"Image {imageIndex} bytes are not a PNG.", nameof(bytes));
+            }
+            else if (mimeType == "image/jpeg")
+            {
+                if (bytes.Length < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF)
+                    throw new ArgumentException($"Image {imageIndex} bytes are not a JPEG.", nameof(bytes));
+            }
+            else
+            {
+                throw new ArgumentException($"Unsupported image mime type '{mimeType}'. Use image/png or image/jpeg.", nameof(mimeType));
+            }
+        }
 
         // ---- validation --------------------------------------------------------------------
 
@@ -746,7 +852,7 @@ namespace MonoGame.Motils.Gltf.Core
 
         private int AllocateMeshIndex()
         {
-            int next = Model.Root?.Meshes?.Count ?? 0;
+            int next = RootJson?["meshes"] is JsonArray sourceMeshes ? sourceMeshes.Count : 0;
             foreach (GltfDocumentMesh mesh in _meshes)
                 if (mesh.SourceMeshIndex >= next) next = mesh.SourceMeshIndex + 1;
             return next;
@@ -911,6 +1017,16 @@ namespace MonoGame.Motils.Gltf.Core
         // removed node are disabled; channels on later nodes and their pointer text are remapped.
         private void RemapAnimationsAfterRemoval(int removedIndex)
         {
+            // Skin joint and skeleton indices name nodes too.
+            foreach (GltfSkin skin in Model.Skins)
+            {
+                if (skin.JointIndices != null)
+                    for (int i = 0; i < skin.JointIndices.Count; i++)
+                        if (skin.JointIndices[i] > removedIndex) skin.JointIndices[i]--;
+                if (skin.SkeletonRootIndex.HasValue && skin.SkeletonRootIndex.Value > removedIndex)
+                    skin.SkeletonRootIndex--;
+            }
+
             foreach (GltfAnimation animation in Model.Animations)
             {
                 foreach (GltfAnimationChannel channel in animation.Channels)

@@ -48,12 +48,6 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Save_NodeTranslation_RoundTrips", NodeTranslationRoundTrip);
             Harness.Run("Save_MaterialBaseColor_RoundTrips", MaterialBaseColorRoundTrip);
 
-            Console.WriteLine();
-            Console.WriteLine("Known gaps (current behaviour is recorded, not fixed):");
-            Harness.KnownGap("Gap_UneditedSave_KeepsFileBytes", UneditedSaveKeepsBytes);
-            Harness.KnownGap("Gap_UnknownRootExtension_SurvivesSave", UnknownRootExtensionSurvives);
-            Harness.KnownGap("Gap_NewModel_SavesMinimalGlb", NewModelSavesMinimalGlb);
-
             DocumentTests.RunAll(_root, _models);
 
             return Harness.Summary();
@@ -242,53 +236,5 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.Close(1f, back.BaseColorFactor.W, 1e-4f, "baseColorFactor A");
         }
 
-        // ---- known gaps -------------------------------------------------------------------
-
-        // The lossless rule: an unedited save keeps the original JSON and binary bytes.
-        private static void UneditedSaveKeepsBytes()
-        {
-            byte[] original = File.ReadAllBytes(Path.Combine(_root, Showcase03));
-            GltfModel model = new GltfLoader().LoadGlb(original, "ShowcaseDemo03");
-            byte[] saved = model.ToGlbBytes();
-
-            GlbParts a = GlbTestUtil.ReadParts(original);
-            GlbParts b = GlbTestUtil.ReadParts(saved);
-
-            Assert.True(a.JsonText.SequenceEqual(b.JsonText), "JSON chunk text changed after an unedited save");
-            Assert.True(a.BinChunk.SequenceEqual(b.BinChunk), "BIN chunk changed after an unedited save");
-        }
-
-        // Unknown root extensions must survive a save.
-        private static void UnknownRootExtensionSurvives()
-        {
-            byte[] original = File.ReadAllBytes(Path.Combine(_root, Showcase03));
-            byte[] probe = GlbTestUtil.WithRootProperty(
-                original, "extensions", JsonNode.Parse("{\"EXT_probe_unknown\":{\"x\":1}}"));
-
-            GltfModel model = new GltfLoader().LoadGlb(probe, "probe");
-            byte[] saved = model.ToGlbBytes();
-
-            string json = GlbTestUtil.JsonText(saved);
-            Assert.True(json.Contains("EXT_probe_unknown", StringComparison.Ordinal),
-                "unknown root extension EXT_probe_unknown was lost on save");
-        }
-
-        // The document layer must build and save a model that did not come from a file.
-        private static void NewModelSavesMinimalGlb()
-        {
-            var model = new GltfModel { Name = "NewModel" };
-            byte[] saved;
-            try
-            {
-                saved = model.ToGlbBytes();
-            }
-            catch (InvalidOperationException ex)
-            {
-                throw new AssertFailed("new model with no Root cannot be saved: " + ex.Message);
-            }
-            Assert.True(saved != null && saved.Length > 12, "no GLB bytes written");
-            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "NewModel");
-            Assert.Equal(0, reloaded.Meshes.Count, "new empty model should reload with no meshes");
-        }
     }
 }

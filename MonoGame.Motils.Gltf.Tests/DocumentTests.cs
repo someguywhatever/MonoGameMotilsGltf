@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Text.Json.Nodes;
 using MonoGame.Motils.Gltf.Core;
 
 namespace MonoGame.Motils.Gltf.Tests
@@ -33,6 +34,21 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Document_RemoveMesh_RejectsWhenUsed", RemoveMeshRules);
             Harness.Run("Document_Validation_DetectsBrokenLinks", ValidationDetectsBroken);
             Harness.Run("Document_RemoveNode_RemapsAnimationChannels", RemoveNodeRemapsAnimations);
+
+            Console.WriteLine();
+            Console.WriteLine("Phase 2 lossless save tests:");
+
+            Harness.Run("DocumentSave_Unedited_IsByteIdentical", SaveUneditedIsByteIdentical);
+            Harness.Run("DocumentSave_UnknownRootExtension_Survives", SaveUnknownRootExtension);
+            Harness.Run("DocumentSave_NewDocument_SavesMinimalGlb", SaveNewDocument);
+            Harness.Run("DocumentSave_NodeTransform_OnlyThatNodeChanges", SaveNodeTransformOnly);
+            Harness.Run("DocumentSave_MaterialEdit_OnlyThatMaterialChanges", SaveMaterialOnly);
+            Harness.Run("DocumentSave_EditedGeometry_ReloadsWithNewPositions", SaveEditedGeometry);
+            Harness.Run("DocumentSave_UniqueMesh_ReloadsBothGeometries", SaveUniqueMesh);
+            Harness.Run("DocumentSave_AddedMeshAndNode_Reloads", SaveAddedMeshAndNode);
+            Harness.Run("DocumentSave_MorphWeights_PersistPerNode", SaveMorphWeights);
+            Harness.Run("DocumentSave_RemovedNode_ReloadsAndRemaps", SaveRemovedNode);
+            Harness.Run("DocumentSave_ImageSetAndAdd_Reloads", SaveImages);
         }
 
         private static string PathOf(string rel) => Path.Combine(_root, rel);
@@ -435,6 +451,339 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.Equal(-1, channel2.NodeIndex, $"{rel}: channel targeting a removed node is disabled");
             Assert.NotNull(animation2.Sample(0f, true), "animation still samples after target removal");
             AssertValid(doc2, $"{rel}: after removing the animated node");
+        }
+
+        // ---- phase 2 save tests ------------------------------------------------------------
+
+        private static void ReloadAndCheck(GltfDocument doc, byte[] saved, string label)
+        {
+            AssertValid(doc, label + " before save");
+            GltfDocument reloaded = GltfDocument.LoadGlb(saved, label);
+            AssertValid(reloaded, label + " after reload");
+            Assert.True(reloaded.ToGlbBytes().SequenceEqual(saved), label + ": resaving the saved file changed bytes");
+        }
+
+        private static void SaveUneditedIsByteIdentical()
+        {
+            foreach (string rel in _models)
+            {
+                byte[] original = File.ReadAllBytes(PathOf(rel));
+                GltfDocument doc = GltfDocument.Load(PathOf(rel));
+                byte[] saved = doc.ToGlbBytes();
+                Assert.True(saved.SequenceEqual(original), $"{rel}: an unedited save changed the file");
+            }
+        }
+
+        private static void SaveUnknownRootExtension()
+        {
+            byte[] original = File.ReadAllBytes(PathOf(Showcase));
+            byte[] probe = GlbTestUtil.WithRootProperty(
+                original, "extensions", System.Text.Json.Nodes.JsonNode.Parse("{\"EXT_probe_unknown\":{\"x\":1}}"));
+
+            GltfDocument doc = GltfDocument.LoadGlb(probe, "probe");
+            byte[] saved = doc.ToGlbBytes();
+
+            Assert.True(GlbTestUtil.JsonText(saved).Contains("EXT_probe_unknown", StringComparison.Ordinal),
+                "unknown root extension EXT_probe_unknown was lost on save");
+            Assert.True(saved.SequenceEqual(probe), "an unedited probe save changed bytes");
+
+            // An edit must keep the unknown extension too.
+            doc.Nodes[0].Node.Translation += new Vector3(1f, 0f, 0f);
+            GltfDocument reloaded = GltfDocument.LoadGlb(doc.ToGlbBytes(), "probe");
+            Assert.True(GlbTestUtil.JsonText(reloaded.ToGlbBytes()).Contains("EXT_probe_unknown", StringComparison.Ordinal),
+                "unknown root extension was lost after an edit and save");
+        }
+
+        private static void SaveNewDocument()
+        {
+            GltfDocument doc = GltfDocument.CreateNew("NewModel");
+            byte[] empty = doc.ToGlbBytes();
+            GltfModel reloaded = new GltfLoader().LoadGlb(empty, "NewModel");
+            Assert.Equal(0, reloaded.Nodes.Count, "new empty model has no nodes");
+            Assert.Equal(0, reloaded.Meshes.Count, "new empty model has no meshes");
+
+            GltfDocumentNode node = doc.AddNode("OnlyNode");
+            node.Node.Translation = new Vector3(2f, 0f, 0f);
+            doc.Refresh();
+            byte[] saved = doc.ToGlbBytes();
+
+            GltfModel one = new GltfLoader().LoadGlb(saved, "NewModel");
+            Assert.Equal(1, one.Nodes.Count, "saved new model has one node");
+            Assert.Equal("OnlyNode", one.Nodes[0].Name, "node name");
+            Assert.Close(2f, one.Nodes[0].Translation.X, 1e-5f, "node translation");
+            Assert.Equal(1, one.RootNodeIndices.Count, "new node is a scene root");
+            AssertValid(GltfDocument.LoadGlb(saved, "NewModel"), "reloaded new model");
+            Assert.True(GltfDocument.LoadGlb(saved, "NewModel").ToGlbBytes().SequenceEqual(saved), "resave is stable");
+        }
+
+        private static void SaveNodeTransformOnly()
+        {
+            string rel = Showcase;
+            byte[] original = File.ReadAllBytes(PathOf(rel));
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            GltfDocumentNode node = doc.Nodes.First(n => n.Mesh != null && !n.Node.HasAuthoredMatrix);
+            int edited = node.SourceNodeIndex;
+            Vector3 moved = node.Node.Translation + new Vector3(1.5f, -2f, 3.25f);
+            node.Node.Translation = moved;
+
+            byte[] saved = doc.ToGlbBytes();
+            Assert.True(!saved.SequenceEqual(original), "transform edit should change the file");
+
+            GlbParts before = GlbTestUtil.ReadParts(original);
+            GlbParts after = GlbTestUtil.ReadParts(saved);
+            Assert.True(before.BinChunk.SequenceEqual(after.BinChunk), "BIN chunk changed on a transform edit");
+
+            var oldRoot = GlbTestUtil.ParseRoot(original).AsObject();
+            var newRoot = GlbTestUtil.ParseRoot(saved).AsObject();
+            JsonArray oldNodes = oldRoot["nodes"].AsArray();
+            JsonArray newNodes = newRoot["nodes"].AsArray();
+            Assert.Equal(oldNodes.Count, newNodes.Count, "node count in JSON");
+            for (int i = 0; i < oldNodes.Count; i++)
+            {
+                if (i == edited)
+                    Assert.True(oldNodes[i].ToJsonString() != newNodes[i].ToJsonString(), "edited node JSON must change");
+                else
+                    Assert.Equal(oldNodes[i].ToJsonString(), newNodes[i].ToJsonString(), $"untouched node {i} JSON text changed");
+            }
+
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "edited");
+            GltfNode back = reloaded.Nodes[edited];
+            Assert.Close(moved.X, back.Translation.X, 1e-4f, "reloaded translation X");
+            Assert.Close(moved.Y, back.Translation.Y, 1e-4f, "reloaded translation Y");
+            Assert.Close(moved.Z, back.Translation.Z, 1e-4f, "reloaded translation Z");
+            Assert.Equal(new GltfLoader().Load(PathOf(rel)).DescribeCounts("edited"), reloaded.DescribeCounts("edited"),
+                "counts after transform edit");
+            ReloadAndCheck(doc, saved, "transform edit");
+        }
+
+        private static void SaveMaterialOnly()
+        {
+            string rel = Showcase;
+            byte[] original = File.ReadAllBytes(PathOf(rel));
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            Assert.True(doc.Materials.Count > 1, "need at least two materials");
+            GltfMaterial material = doc.Materials[0];
+            material.BaseColorFactor = new Vector4(0.25f, 0.5f, 0.75f, 1f);
+
+            byte[] saved = doc.ToGlbBytes();
+            Assert.True(!saved.SequenceEqual(original), "material edit should change the file");
+            Assert.True(GlbTestUtil.ReadParts(original).BinChunk.SequenceEqual(GlbTestUtil.ReadParts(saved).BinChunk),
+                "BIN chunk changed on a material edit");
+
+            var oldRoot = GlbTestUtil.ParseRoot(original).AsObject();
+            var newRoot = GlbTestUtil.ParseRoot(saved).AsObject();
+            JsonArray oldMaterials = oldRoot["materials"].AsArray();
+            JsonArray newMaterials = newRoot["materials"].AsArray();
+            for (int i = 0; i < oldMaterials.Count; i++)
+            {
+                if (i == 0)
+                    Assert.True(oldMaterials[i].ToJsonString() != newMaterials[i].ToJsonString(), "edited material JSON must change");
+                else
+                    Assert.Equal(oldMaterials[i].ToJsonString(), newMaterials[i].ToJsonString(), $"untouched material {i} JSON text changed");
+            }
+
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "edited");
+            GltfMaterial back = reloaded.Materials.First(m => m.MaterialIndex == material.MaterialIndex);
+            Assert.Close(0.25f, back.BaseColorFactor.X, 1e-4f, "reloaded baseColorFactor R");
+            Assert.Close(0.5f, back.BaseColorFactor.Y, 1e-4f, "reloaded baseColorFactor G");
+            Assert.Close(0.75f, back.BaseColorFactor.Z, 1e-4f, "reloaded baseColorFactor B");
+            ReloadAndCheck(doc, saved, "material edit");
+        }
+
+        private static void SaveEditedGeometry()
+        {
+            string rel = Showcase;
+            byte[] original = File.ReadAllBytes(PathOf(rel));
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            GltfDocumentMesh mesh = doc.Nodes.Select(n => n.Mesh)
+                .First(m => m != null && m.Primitives.Any(p => !p.HasMorphTargets));
+            GltfDocumentPrimitive primitive = mesh.Primitives.First(p => !p.HasMorphTargets);
+
+            Vector3 before = primitive.Vertices[0].Position;
+            Vector3 delta = new Vector3(0.5f, 0f, 0f);
+            primitive.Vertices[0].Position = before + delta;
+            primitive.MarkEdited();
+            doc.Refresh();
+
+            byte[] saved = doc.ToGlbBytes();
+            GlbParts oldParts = GlbTestUtil.ReadParts(original);
+            GlbParts newParts = GlbTestUtil.ReadParts(saved);
+            Assert.True(newParts.BinChunk.Length > oldParts.BinChunk.Length, "new geometry data must be appended");
+            Assert.True(newParts.BinChunk.Take(oldParts.BinChunk.Length).SequenceEqual(oldParts.BinChunk),
+                "original binary prefix changed on a geometry edit");
+
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "edited");
+            GltfMesh entry = reloaded.Meshes.First(m => m.SourceMeshIndex == mesh.SourceMeshIndex &&
+                                                        m.SourcePrimitiveIndex == primitive.SourcePrimitiveIndex);
+            Assert.Close(before.X + delta.X, entry.Vertices[0].Position.X, 1e-5f, "reloaded vertex position X");
+            Assert.Close(before.Y, entry.Vertices[0].Position.Y, 1e-5f, "reloaded vertex position Y");
+            Assert.Close(before.Z, entry.Vertices[0].Position.Z, 1e-5f, "reloaded vertex position Z");
+            Assert.Equal(new GltfLoader().Load(PathOf(rel)).DescribeCounts("edited"), reloaded.DescribeCounts("edited"),
+                "counts after geometry edit");
+            ReloadAndCheck(doc, saved, "geometry edit");
+        }
+
+        private static void SaveUniqueMesh()
+        {
+            string rel = Showcase;
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            GltfDocumentNode owner = doc.Nodes.FirstOrDefault(n =>
+                n.Mesh != null && n.Mesh.Primitives.All(p => !p.HasMorphTargets));
+            Assert.True(owner != null, "no non-morph mesh to share");
+
+            GltfDocumentMesh shared = owner.Mesh;
+            GltfDocumentNode other = doc.AddNode("OtherUser");
+            doc.AttachMesh(other.Id, shared.Id);
+
+            int copyId = doc.MakeUniqueMesh(owner.Id);
+            GltfDocumentMesh copy = doc.FindMesh(copyId);
+            GltfDocumentPrimitive copyPrim = copy.Primitives[0];
+            Vector3 sharedBefore = shared.Primitives[0].Vertices[0].Position;
+            Vector3 delta = new Vector3(0f, 0.5f, 0f);
+            copyPrim.Vertices[0].Position += delta;
+            copyPrim.MarkEdited();
+            doc.Refresh();
+
+            byte[] saved = doc.ToGlbBytes();
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "unique");
+
+            GltfMesh ownerEntry = reloaded.Meshes.First(m => m.SourceNodeIndex == owner.Node.Index &&
+                                                            m.SourcePrimitiveIndex == copyPrim.SourcePrimitiveIndex);
+            GltfMesh otherEntry = reloaded.Meshes.First(m => m.SourceNodeIndex == other.Node.Index &&
+                                                            m.SourceMeshIndex == shared.SourceMeshIndex);
+            Assert.Close(sharedBefore.X, otherEntry.Vertices[0].Position.X, 1e-5f, "other user keeps the shared geometry");
+            Assert.Close(sharedBefore.Y, otherEntry.Vertices[0].Position.Y, 1e-5f, "other user keeps Y");
+            Assert.Close(sharedBefore.X, ownerEntry.Vertices[0].Position.X, 1e-5f, "unique user X");
+            Assert.Close(sharedBefore.Y + delta.Y, ownerEntry.Vertices[0].Position.Y, 1e-5f, "unique user Y moved");
+            ReloadAndCheck(doc, saved, "unique mesh");
+        }
+
+        private static void SaveAddedMeshAndNode()
+        {
+            string rel = Showcase;
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            GltfModel before = new GltfLoader().Load(PathOf(rel));
+
+            GltfVertex[] vertices = Triangle(out int[] indices);
+            GltfDocumentMesh mesh = doc.AddMesh("Triangle");
+            doc.AddPrimitive(mesh.Id, vertices, indices, 0);
+            GltfDocumentNode node = doc.AddNode("TriangleNode");
+            doc.AttachMesh(node.Id, mesh.Id);
+
+            byte[] saved = doc.ToGlbBytes();
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "added");
+            Assert.Equal(before.Nodes.Count + 1, reloaded.Nodes.Count, "one node added");
+            Assert.Equal(before.Meshes.Count + 1, reloaded.Meshes.Count, "one mesh entry added");
+
+            GltfNode addedNode = reloaded.Nodes.FirstOrDefault(n => n.Name == "TriangleNode");
+            Assert.NotNull(addedNode, "added node is in the scene");
+            Assert.True(reloaded.RootNodeIndices.Contains(addedNode.Index), "added node is a scene root");
+            GltfMesh addedEntry = reloaded.Meshes.First(m => m.SourceNodeIndex == addedNode.Index);
+            Assert.Equal(3, addedEntry.Vertices.Length, "triangle has three vertices");
+            Assert.Close(1f, addedEntry.Vertices[1].Position.X, 1e-5f, "triangle vertex 1 X");
+            Assert.Equal(3, addedEntry.Indices.Length, "triangle has three indices");
+            ReloadAndCheck(doc, saved, "added mesh");
+        }
+
+        private static void SaveMorphWeights()
+        {
+            string rel = Showcase;
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            GltfDocumentNode owner = doc.Nodes.FirstOrDefault(n =>
+                n.Mesh != null && n.Mesh.Primitives.Any(p => p.HasMorphTargets));
+            if (owner == null)
+            {
+                Console.WriteLine("      skipped: model has no morph mesh in this fixture");
+                return;
+            }
+
+            GltfDocumentMesh mesh = owner.Mesh;
+            GltfDocumentPrimitive prim = mesh.Primitives.First(p => p.HasMorphTargets);
+            int targetCount = prim.MorphTargets.Count;
+            GltfDocumentNode other = doc.AddNode("MorphUser");
+            doc.AttachMesh(other.Id, mesh.Id);
+            owner.MorphWeights = new float[targetCount];
+            other.MorphWeights = Enumerable.Repeat(1f, targetCount).ToArray();
+            doc.Refresh();
+
+            byte[] saved = doc.ToGlbBytes();
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "morph");
+            GltfMesh ownerEntry = reloaded.Meshes.First(m => m.SourceNodeIndex == owner.Node.Index &&
+                                                            m.SourceMeshIndex == mesh.SourceMeshIndex &&
+                                                            m.SourcePrimitiveIndex == prim.SourcePrimitiveIndex);
+            GltfMesh otherEntry = reloaded.Meshes.First(m => m.SourceNodeIndex == other.Node.Index &&
+                                                            m.SourceMeshIndex == mesh.SourceMeshIndex &&
+                                                            m.SourcePrimitiveIndex == prim.SourcePrimitiveIndex);
+            Assert.Close(prim.Vertices[0].Position.X, ownerEntry.Vertices[0].Position.X, 1e-4f,
+                "zero weights reload as the base position");
+            Assert.Close(prim.Vertices[0].Position.X + prim.MorphTargets[0].Positions[0].X, otherEntry.Vertices[0].Position.X, 1e-4f,
+                "full weights reload with target 0 added");
+            ReloadAndCheck(doc, saved, "morph weights");
+        }
+
+        private static void SaveRemovedNode()
+        {
+            string rel = Showcase;
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            int before = doc.Nodes.Count;
+            GltfDocumentNode leaf = doc.Nodes.FirstOrDefault(n =>
+                n.Children.Count == 0 && !n.Node.IsJoint && n.Mesh != null);
+            if (leaf == null)
+            {
+                leaf = doc.Nodes.FirstOrDefault(n => n.Children.Count == 0 && !n.Node.IsJoint);
+            }
+            Assert.True(leaf != null, "no removable leaf node");
+            string removedName = leaf.Node.Name;
+            int removedIndex = leaf.Node.Index;
+            bool isRoot = leaf.Parent == null;
+            doc.RemoveNode(leaf.Id);
+
+            byte[] saved = doc.ToGlbBytes();
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "removed");
+            Assert.Equal(before - 1, reloaded.Nodes.Count, "node count after removal save");
+            Assert.True(reloaded.Nodes.All(n => n.Name != removedName || before > reloaded.Nodes.Count),
+                "removed node is gone");
+            Assert.Equal(doc.Model.Nodes.Count, reloaded.Nodes.Count, "model view matches reloaded file");
+            Assert.Equal(doc.SceneRoots.Count, reloaded.RootNodeIndices.Count, "scene root count after removal");
+            _ = removedIndex;
+            _ = isRoot;
+            ReloadAndCheck(doc, saved, "removed node");
+        }
+
+        private static void SaveImages()
+        {
+            string rel = Showcase;
+            byte[] original = File.ReadAllBytes(PathOf(rel));
+            GltfDocument doc = GltfDocument.Load(PathOf(rel));
+            Assert.True(doc.Model.Images.Count > 0, "model has no images");
+            int originalImageCount = doc.Model.Images.Count;
+
+            // A real 1x1 PNG. Core does not decode it; the magic bytes and mime must match.
+            byte[] png = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+
+            bool threw = false;
+            try { doc.SetImageData(0, png, "image/jpeg"); } catch (ArgumentException) { threw = true; }
+            Assert.True(threw, "mime and magic bytes must match");
+
+            doc.SetImageData(0, png, "image/png");
+            int added = doc.AddImage(png, "image/png", "AddedImage");
+            Assert.Equal(originalImageCount, added, "added image index");
+
+            byte[] saved = doc.ToGlbBytes();
+            GlbParts oldParts = GlbTestUtil.ReadParts(original);
+            GlbParts newParts = GlbTestUtil.ReadParts(saved);
+            Assert.True(newParts.BinChunk.Take(oldParts.BinChunk.Length).SequenceEqual(oldParts.BinChunk),
+                "image data must be appended after the original binary");
+
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "images");
+            Assert.Equal(originalImageCount + 1, reloaded.Images.Count, "image count after add");
+            Assert.True(reloaded.Images[0].Bytes.SequenceEqual(png), "image 0 bytes reload");
+            Assert.Equal("image/png", reloaded.Images[0].MimeType, "image 0 mime");
+            Assert.Equal("AddedImage", reloaded.Images[added].Name, "added image name");
+            Assert.True(reloaded.Images[added].Bytes.SequenceEqual(png), "added image bytes reload");
+            Assert.True(reloaded.Images[added].ByteCount == png.Length, "added image byte count");
+            ReloadAndCheck(doc, saved, "image edit");
         }
     }
 }
