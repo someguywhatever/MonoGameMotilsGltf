@@ -54,6 +54,7 @@ namespace MonoGame.Motils.Gltf.Tests
             CameraPickingTests.RunAll();
             InspectionTests.RunAll();
             AnimationGeometryTests.RunAll(_root, _models, _tempDir);
+            SkinningTests.RunAll(_root);
 
             return Harness.Summary();
         }

@@ -300,6 +300,77 @@ Rules applied in Phase 1: mesh edits are shared by all users; morph weights, tra
 and visibility stay per node; `MakeUniqueMesh` copies on request; node removal reparents
 children, renumbers nodes and remaps or disables animation channels.
 
+## GPU proof result
+
+`MonoGame.Motils.Gltf.Demo.Proof` is the DesktopGL demo,
+`MonoGame.Motils.Gltf.Demo.Proof.Vulkan` builds the same proof source for DesktopVK
+and `MonoGame.Motils.Gltf.Demo.Proof.DX12` builds it for WindowsDX12 (embedded effects,
+no content pipeline). Run them with:
+
+```
+dotnet run --project MonoGame.Motils.Gltf.Demo.Proof -c Release -- --out <folder>
+dotnet run --project MonoGame.Motils.Gltf.Demo.Proof.Vulkan -c Release -- --out <folder>
+dotnet run --project MonoGame.Motils.Gltf.Demo.Proof.DX12 -c Release -- --out <folder>
+```
+
+The DX12 project uses `net9.0-windows`, `WindowsDX12` and the `MonoGame.Runtime.Windows.DX12`
+package. All three use a fixed camera and two actors of `ShowcaseDemo03.glb` from one
+document model. They write `proof.log` and run the same checks on the real device:
+
+- Shared instances: one vertex/index array and 3 decoded `Texture2D` objects shared;
+  pool holds 3 textures and 62 geometry buffer pairs; shared mesh use count is 2.
+- Picking: rays from the fixed camera hit actor A and actor B at the correct triangle.
+- Debug overlay: selection bounds and full layers (bounds, axes, wireframe, normals,
+  morphs, skeleton/joints) draw on the GPU target; 6762 and 419460 lines; pixel
+  difference 28435 (OpenGL), 28435 (Vulkan) and 28614 (DX12) for selection, and 70058
+  (OpenGL), 70058 (Vulkan) and 70615 (DX12) for the full overlay.
+- Geometry edit: `TransformPrimitive` moves `PortholeFrame` on both actors through
+  `UpdatePrimitive`; pixel difference 5038 (OpenGL), 20891 (Vulkan) and 20935 (DX12).
+- Animation edit: new `ProofLift` clip moves actor A only at t=0.5; actor B stays at
+  rest; pixel difference 9199 (OpenGL), 10025 (Vulkan) and 10025 (DX12).
+- Resource release: disposing actor A leaves shared resources alive for actor B;
+  disposing actor B frees all 3 textures and 62 geometry pairs.
+- Skinned fixture: the proof loads `RigSkinTest.glb` (1 skin, 2 bones, skinned
+  `RigPanel`), renders the rest frame, edits `TipJoint` to local y=2 through
+  `UpdateDocumentNode`, checks the tip bone matrix (`M42=1`), the posed skinned top
+  vertex (`model y=3`), and that the posed mesh still hits the same ray as before
+  (rest misses, posed hits triangle 2 at world `(0.2, 1.2, 0)`). It captures
+  `06_skinned_pose.png`; the joint move changes 75615 (OpenGL), 75614 (Vulkan) and
+  75613 (DX12) pixels on the skinned GPU mesh. Disposing the rig returns its pool to 0.
+
+Run on an AMD Radeon Vega 8: DesktopGL, Vulkan (1.3.250) and DX12 all finish with 0
+failures and exit code 0. The proof renders one stage per game frame and reads back only
+the renderer frame target. `GltfRenderer` now creates its frame target with
+`PreserveContents`, so the overlay can draw on the finished frame and the target can be
+read or saved directly.
+
+Geometry edits in Core (`ApplyTransform`, `RecalculateNormals`, `RecalculateTangents`)
+now replace the vertex array instead of mutating it in place, so the loader vertex
+conversion cache returns fresh arrays to `RuntimeModel.UpdatePrimitive`.
+
+## Rig and skin fixture result
+
+`MonoGame.Motils.Gltf.ModelLab/Generators/RigSkinTestGenerator.cs` writes
+`Models/RigSkinTest.glb`: a `RigRoot` with a two-joint chain (`JointRoot`, `TipJoint`),
+one skinned panel (`JOINTS_0` and `WEIGHTS_0`, lower row on joint 0, middle row split
+half and half, top row on joint 1), inverse bind matrices, and one `Bend` rotation
+clip. `GlbModelBuilder` now supports skin attributes, skins, transform nodes, skinned
+nodes and node parenting.
+
+`GLTFLoader.LoadCpu` builds a Runtime model from Core data with no GraphicsDevice, so
+`SkinningTests.cs` covers CPU skinning against the real fixture:
+
+- Core and Runtime load: one skin, two joints, two bones, skinned technique, rest
+  bone matrices cancel the bind pose, mesh node offset is ignored.
+- Joint translation and rotation update `WorldTransforms`, bone matrices, blended
+  skin vertices and `ModelBounds`.
+- Document joint edit reaches runtime through `UpdateDocumentNode`.
+- `Bend` clip drives the joint and skinning at t=0.5 and returns to rest at t=1.
+- Skinned picking uses skinned positions and actor world, and a posed joint moves the
+  hit area.
+
+Tests: 101 passed, 0 failed, 0 known gaps. `baseline-counts.txt` includes `RigSkinTest.glb`.
+
 ## Phase 0 result
 
 `MonoGame.Motils.Gltf.Tests` is a plain console runner with no packages. Run it with:

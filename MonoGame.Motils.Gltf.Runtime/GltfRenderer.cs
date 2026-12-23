@@ -1706,8 +1706,10 @@ namespace MonoGame.Motils.Gltf.Runtime
             }
 
             _frameTarget?.Dispose();
+            // Keep the frame pixels when the target is bound again, so a host can draw
+            // debug lines on top of the finished frame and then read or save it.
             _frameTarget = new RenderTarget2D(_device, width, height, false,
-                SurfaceFormat.Color, DepthFormat.None);
+                SurfaceFormat.Color, DepthFormat.None, 0, RenderTargetUsage.PreserveContents);
         }
 
         private void EnsureDisplayQuad()

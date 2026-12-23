@@ -63,6 +63,14 @@ namespace MonoGame.Motils.Gltf.Runtime
             return new GltfActor(LoadCompleteModel(filePath), Runtime);
         }
 
+        // CPU-only load for tests and tools: same nodes, skins, meshes, materials and clips,
+        // with no GraphicsDevice, textures or geometry buffers.
+        internal RuntimeModel LoadCpu(GltfModel core)
+        {
+            if (core == null) throw new ArgumentNullException(nameof(core));
+            return BuildModel(core, new Dictionary<int, Texture2D>());
+        }
+
         public RuntimeModel Load(GltfModel core)
         {
             if (core == null) throw new ArgumentNullException(nameof(core));
@@ -71,6 +79,22 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             _pool ??= new GltfResourcePool(_graphicsDevice);
 
+            Dictionary<int, Texture2D> imageTextures = LoadAllImages(core);
+            RuntimeModel model = BuildModel(core, imageTextures);
+
+            model.Device = _graphicsDevice;
+            model.ReloadImage = (imageIndex, image) => ReloadImage(model, core, imageTextures, imageIndex, image);
+
+            model.EnsureGeometryBuffers(_graphicsDevice);
+
+            Log.Line($"[runtime] {model.Name}: {model.GeometryBufferCount} geometry buffer(s), " +
+                     $"{model.Textures.Count} texture(s), {model.Animations.Count} clip(s)");
+
+            return model;
+        }
+
+        private RuntimeModel BuildModel(GltfModel core, Dictionary<int, Texture2D> imageTextures)
+        {
             var model = new RuntimeModel(core.Name ?? "Model")
             {
                 ResourcePool = _pool,
@@ -80,8 +104,6 @@ namespace MonoGame.Motils.Gltf.Runtime
                 SourceLightCount = core.SourceLightCount,
                 SourceLightReferencesDropped = core.SourceLightReferencesDropped
             };
-
-            Dictionary<int, Texture2D> imageTextures = LoadAllImages(core);
 
             CreateNodes(core, model);
             CreateSkins(core, model);
@@ -114,9 +136,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                 model.RecomputeRequirements();
             };
 
-            model.Device = _graphicsDevice;
             model.ConvertVertices = source => ConvertVertices(source, _vertexCache);
-            model.ReloadImage = (imageIndex, image) => ReloadImage(model, core, imageTextures, imageIndex, image);
 
             CreateLights(core, model);
             CreateVariants(core, model);
@@ -125,11 +145,6 @@ namespace MonoGame.Motils.Gltf.Runtime
             model.CaptureRestPose();
             model.CaptureBindPose();
             AnalyzeModelRequirements(core, model);
-
-            model.EnsureGeometryBuffers(_graphicsDevice);
-
-            Log.Line($"[runtime] {model.Name}: {model.GeometryBufferCount} geometry buffer(s), " +
-                     $"{model.Textures.Count} texture(s), {model.Animations.Count} clip(s)");
 
             return model;
         }

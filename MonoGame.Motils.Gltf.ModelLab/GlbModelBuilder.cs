@@ -50,6 +50,7 @@ namespace MonoGame.Motils.Gltf.ModelLab
         private readonly List<JsonGLTFTexture> _textures = new List<JsonGLTFTexture>();
         private readonly List<JsonGLTFSampler> _samplers = new List<JsonGLTFSampler>();
         private readonly List<JsonGLTFLight> _lights = new List<JsonGLTFLight>();
+        private readonly List<JsonGLTFSkin> _skins = new List<JsonGLTFSkin>();
         private readonly SortedSet<string> _extensionsUsed = new SortedSet<string>(StringComparer.Ordinal);
         private readonly string _sceneName;
         private readonly string _generator;
@@ -121,8 +122,10 @@ namespace MonoGame.Motils.Gltf.ModelLab
         // Adds a mesh. morphDeltas holds one position delta array per morph target, each
         // with one delta per vertex. defaultWeights sets the starting morph weights.
         // vertexColors, when given, adds a COLOR_0 attribute with one RGBA per vertex.
+        // jointIndices and weights, when given, add JOINTS_0 and WEIGHTS_0 skin attributes.
         public int AddMesh(string name, int material, MeshData data, IList<Vector3[]> morphDeltas = null,
-            float[] defaultWeights = null, IList<Vector4> vertexColors = null)
+            float[] defaultWeights = null, IList<Vector4> vertexColors = null,
+            IList<Vector4> jointIndices = null, IList<Vector4> weights = null)
         {
             if (data == null || data.Positions.Count == 0) throw new ArgumentException("Mesh has no vertices.");
             if (data.Indices.Count == 0) throw new ArgumentException("Mesh has no indices.");
@@ -157,6 +160,20 @@ namespace MonoGame.Motils.Gltf.ModelLab
                 int colorAccessor = AddAccessor(FloatBytes(vertexColors), JsonGLTFAccessorType.VEC4,
                     JsonGLTFComponentType.Float, vertexColors.Count, TargetArrayBuffer);
                 primitive.Attributes["COLOR_0"] = colorAccessor;
+            }
+
+            if (jointIndices != null || weights != null)
+            {
+                if (jointIndices == null || weights == null)
+                    throw new ArgumentException("Skin attributes need both joint indices and weights.");
+                if (jointIndices.Count != data.Positions.Count || weights.Count != data.Positions.Count)
+                    throw new ArgumentException("Skin attributes need one joint index and weight per vertex.");
+                int jointsAccessor = AddAccessor(UShortBytes(jointIndices), JsonGLTFAccessorType.VEC4,
+                    JsonGLTFComponentType.UnsignedShort, jointIndices.Count, TargetArrayBuffer);
+                int weightsAccessor = AddAccessor(FloatBytes(weights), JsonGLTFAccessorType.VEC4,
+                    JsonGLTFComponentType.Float, weights.Count, TargetArrayBuffer);
+                primitive.Attributes["JOINTS_0"] = jointsAccessor;
+                primitive.Attributes["WEIGHTS_0"] = weightsAccessor;
             }
 
             if (morphDeltas != null && morphDeltas.Count > 0)
@@ -232,6 +249,72 @@ namespace MonoGame.Motils.Gltf.ModelLab
         {
             _nodes.Add(new JsonGLTFNode { Name = name, Mesh = mesh });
             return _nodes.Count - 1;
+        }
+
+        // Adds a transform-only node, for example a joint. parent is a node index, or -1
+        // for a scene root.
+        public int AddTransformNode(string name, Vector3 translation, Quaternion? rotation = null, int parent = -1)
+        {
+            _nodes.Add(new JsonGLTFNode
+            {
+                Name = name,
+                Translation = new[] { translation.X, translation.Y, translation.Z },
+                Rotation = rotation.HasValue
+                    ? new[] { rotation.Value.X, rotation.Value.Y, rotation.Value.Z, rotation.Value.W }
+                    : null
+            });
+            int index = _nodes.Count - 1;
+            AttachChild(parent, index);
+            return index;
+        }
+
+        // Adds a node that draws a mesh with a skin. parent is a node index, or -1 for a
+        // scene root.
+        public int AddSkinnedNode(string name, int mesh, int skin, Vector3 translation, int parent = -1)
+        {
+            _nodes.Add(new JsonGLTFNode
+            {
+                Name = name,
+                Mesh = mesh,
+                Skin = skin,
+                Translation = new[] { translation.X, translation.Y, translation.Z }
+            });
+            int index = _nodes.Count - 1;
+            AttachChild(parent, index);
+            return index;
+        }
+
+        // Adds a skin. joints are node indices; inverseBindMatrices has one entry per joint.
+        public int AddSkin(string name, IList<int> joints, IList<Matrix4x4> inverseBindMatrices = null,
+            int? skeleton = null)
+        {
+            if (joints == null || joints.Count == 0) throw new ArgumentException("A skin needs at least one joint.");
+
+            int? inverseBind = null;
+            if (inverseBindMatrices != null)
+            {
+                if (inverseBindMatrices.Count != joints.Count)
+                    throw new ArgumentException("One inverse bind matrix is needed per joint.");
+                inverseBind = AddAccessor(MatrixBytes(inverseBindMatrices), JsonGLTFAccessorType.MAT4,
+                    JsonGLTFComponentType.Float, inverseBindMatrices.Count, 0);
+            }
+
+            _skins.Add(new JsonGLTFSkin
+            {
+                Name = name,
+                Joints = new List<int>(joints),
+                InverseBindMatrices = inverseBind,
+                Skeleton = skeleton
+            });
+            return _skins.Count - 1;
+        }
+
+        private void AttachChild(int parent, int child)
+        {
+            if (parent < 0) return;
+            if (parent >= _nodes.Count) throw new ArgumentOutOfRangeException(nameof(parent));
+            _nodes[parent].Children ??= new List<int>();
+            _nodes[parent].Children.Add(child);
         }
 
         // Adds a point light through KHR_lights_punctual. Intensity is in candela and range
@@ -366,11 +449,12 @@ namespace MonoGame.Motils.Gltf.ModelLab
                     new JsonGLTFScene
                     {
                         Name = _sceneName,
-                        Nodes = NodeIndices(_nodes.Count)
+                        Nodes = SceneRootIndices()
                     }
                 },
                 Nodes = _nodes,
                 Meshes = _meshes,
+                Skins = _skins.Count > 0 ? _skins : null,
                 Materials = _materials,
                 Textures = _textures.Count > 0 ? _textures : null,
                 Images = _images.Count > 0 ? _images : null,
@@ -425,11 +509,17 @@ namespace MonoGame.Motils.Gltf.ModelLab
             File.WriteAllBytes(filePath, ToBytes());
         }
 
-        private static List<int> NodeIndices(int count)
+        private List<int> SceneRootIndices()
         {
-            var list = new List<int>(count);
-            for (int i = 0; i < count; i++) list.Add(i);
-            return list;
+            var children = new HashSet<int>();
+            foreach (JsonGLTFNode node in _nodes)
+                if (node.Children != null)
+                    foreach (int child in node.Children) children.Add(child);
+
+            var roots = new List<int>(_nodes.Count);
+            for (int i = 0; i < _nodes.Count; i++)
+                if (!children.Contains(i)) roots.Add(i);
+            return roots;
         }
 
         // target 0 means the accessor is not bound directly to a vertex buffer.
@@ -529,6 +619,42 @@ namespace MonoGame.Motils.Gltf.ModelLab
             using (var writer = new BinaryWriter(memory))
             {
                 for (int i = 0; i < values.Count; i++) writer.Write(values[i]);
+                writer.Flush();
+                return memory.ToArray();
+            }
+        }
+
+        private static byte[] UShortBytes(IList<Vector4> values)
+        {
+            using (var memory = new MemoryStream(values.Count * 8))
+            using (var writer = new BinaryWriter(memory))
+            {
+                for (int i = 0; i < values.Count; i++)
+                {
+                    Vector4 v = values[i];
+                    writer.Write((ushort)v.X);
+                    writer.Write((ushort)v.Y);
+                    writer.Write((ushort)v.Z);
+                    writer.Write((ushort)v.W);
+                }
+                writer.Flush();
+                return memory.ToArray();
+            }
+        }
+
+        private static byte[] MatrixBytes(IList<Matrix4x4> matrices)
+        {
+            using (var memory = new MemoryStream(matrices.Count * 64))
+            using (var writer = new BinaryWriter(memory))
+            {
+                for (int i = 0; i < matrices.Count; i++)
+                {
+                    Matrix4x4 m = matrices[i];
+                    writer.Write(m.M11); writer.Write(m.M12); writer.Write(m.M13); writer.Write(m.M14);
+                    writer.Write(m.M21); writer.Write(m.M22); writer.Write(m.M23); writer.Write(m.M24);
+                    writer.Write(m.M31); writer.Write(m.M32); writer.Write(m.M33); writer.Write(m.M34);
+                    writer.Write(m.M41); writer.Write(m.M42); writer.Write(m.M43); writer.Write(m.M44);
+                }
                 writer.Flush();
                 return memory.ToArray();
             }

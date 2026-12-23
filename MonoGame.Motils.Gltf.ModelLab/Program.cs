@@ -17,7 +17,8 @@ namespace MonoGame.Motils.Gltf.ModelLab
             ("CrystalCurtainTest", CrystalCurtainTestGenerator.Build),
             ("ShowcaseDemo", ShowcaseDemoGenerator.Build),
             ("ShowcaseDemo02", ShowcaseDemo02Generator.Build),
-            ("ShowcaseDemo03", ShowcaseDemo03Generator.Build)
+            ("ShowcaseDemo03", ShowcaseDemo03Generator.Build),
+            ("RigSkinTest", RigSkinTestGenerator.Build)
         };
 
         private static int Main(string[] args)

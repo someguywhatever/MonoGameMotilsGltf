@@ -60,7 +60,9 @@ namespace MonoGame.Motils.Gltf.Core
                 throw new ArgumentException("The transform matrix is singular and cannot be inverted.", nameof(matrix));
 
             Matrix normalMatrix = Matrix.Transpose(inverse);
-            GltfVertex[] vertices = primitive.Vertices;
+            // Replace the array so runtime vertex-conversion caches see a new geometry object.
+            GltfVertex[] vertices = (GltfVertex[])primitive.Vertices.Clone();
+            primitive.Vertices = vertices;
 
             for (int i = 0; i < vertices.Length; i++)
             {
@@ -104,6 +106,9 @@ namespace MonoGame.Motils.Gltf.Core
             GltfVertex[] vertices = primitive.Vertices;
             if (vertices == null || vertices.Length == 0)
                 throw new InvalidOperationException("The primitive has no vertices.");
+            // Replace the array so runtime vertex-conversion caches see a new geometry object.
+            vertices = (GltfVertex[])vertices.Clone();
+            primitive.Vertices = vertices;
 
             int[] indices = primitive.Indices ?? Array.Empty<int>();
             var normals = new Vector3[vertices.Length];
@@ -148,6 +153,9 @@ namespace MonoGame.Motils.Gltf.Core
             GltfVertex[] vertices = primitive.Vertices;
             if (vertices == null || vertices.Length == 0)
                 throw new InvalidOperationException("The primitive has no vertices.");
+            // Replace the array so runtime vertex-conversion caches see a new geometry object.
+            vertices = (GltfVertex[])vertices.Clone();
+            primitive.Vertices = vertices;
 
             int[] indices = primitive.Indices ?? Array.Empty<int>();
             var tangents = new Vector3[vertices.Length];

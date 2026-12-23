@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <MonoGamePlatform>DesktopGL</MonoGamePlatform>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\MonoGame.Motils.Gltf.ModelLab\Models\ShowcaseDemo03.glb"
+          Link="SampleModels\ShowcaseDemo03.glb"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MonoGame.Motils.Gltf.ModelLab\Models\RigSkinTest.glb"
+          Link="SampleModels\RigSkinTest.glb"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MonoGame.Framework.DesktopGL" Version="3.8.5.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MonoGame.Motils.Gltf.Runtime\MonoGame.Motils.Gltf.Runtime.csproj" />
+  </ItemGroup>
+
+</Project>

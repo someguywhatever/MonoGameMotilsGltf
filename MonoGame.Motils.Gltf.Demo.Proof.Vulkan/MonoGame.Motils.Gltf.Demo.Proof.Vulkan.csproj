@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <MonoGamePlatform>DesktopVK</MonoGamePlatform>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Same proof script as the OpenGL demo, built for the Vulkan backend. -->
+    <Compile Include="..\MonoGame.Motils.Gltf.Demo.Proof\Program.cs" Link="Program.cs" />
+    <Compile Include="..\MonoGame.Motils.Gltf.Demo.Proof\ProofGame.cs" Link="ProofGame.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\MonoGame.Motils.Gltf.ModelLab\Models\ShowcaseDemo03.glb"
+          Link="SampleModels\ShowcaseDemo03.glb"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\MonoGame.Motils.Gltf.ModelLab\Models\RigSkinTest.glb"
+          Link="SampleModels\RigSkinTest.glb"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MonoGame.Framework.Native" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Windows.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Mac.Vulkan" Version="3.8.5.1" />
+    <PackageReference Include="MonoGame.Runtime.Linux.Vulkan" Version="3.8.5.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MonoGame.Motils.Gltf.Runtime\MonoGame.Motils.Gltf.Runtime.csproj" />
+  </ItemGroup>
+
+</Project>
