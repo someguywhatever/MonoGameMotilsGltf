@@ -1,0 +1,459 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.Xna.Framework;
+
+namespace MonoGame.Motils.Gltf.Runtime
+{
+    // One debug line in world space.
+    public struct GltfDebugLine
+    {
+        public Vector3 A;
+        public Vector3 B;
+        public Color Color;
+
+        public GltfDebugLine(Vector3 a, Vector3 b, Color color)
+        {
+            A = a;
+            B = b;
+            Color = color;
+        }
+    }
+
+    // Which debug layers GltfInspection builds and their sizes and colors. Every layer
+    // is off by default; turn on only what the overlay should show.
+    public sealed class GltfInspectionOptions
+    {
+        public bool Bounds { get; set; }
+        public bool ObjectBounds { get; set; }
+        public bool Origins { get; set; }
+        public bool Axes { get; set; }
+        public bool Wireframe { get; set; }
+        public bool Vertices { get; set; }
+        public bool Normals { get; set; }
+        public bool Tangents { get; set; }
+        public bool Skeleton { get; set; }
+        public bool Joints { get; set; }
+        public bool Morphs { get; set; }
+
+        public float AxesLength { get; set; } = 0.25f;
+        public float VertexSize { get; set; } = 0.02f;
+        public float JointSize { get; set; } = 0.02f;
+        public float NormalLength { get; set; } = 0.1f;
+        public float TangentLength { get; set; } = 0.1f;
+
+        public Color BoundsColor { get; set; } = new Color(255, 200, 0);
+        public Color ObjectBoundsColor { get; set; } = new Color(255, 140, 0);
+        public Color OriginColor { get; set; } = new Color(255, 255, 255);
+        public Color WireframeColor { get; set; } = new Color(0, 220, 255);
+        public Color VertexColor { get; set; } = new Color(255, 120, 0);
+        public Color NormalColor { get; set; } = new Color(80, 160, 255);
+        public Color TangentColor { get; set; } = new Color(80, 255, 120);
+        public Color BoneColor { get; set; } = new Color(255, 80, 255);
+        public Color JointColor { get; set; } = new Color(255, 220, 80);
+        public Color MorphColor { get; set; } = new Color(255, 60, 60);
+        public Color SelectionColor { get; set; } = new Color(255, 255, 0);
+        public Color AxisXColor { get; set; } = new Color(255, 60, 60);
+        public Color AxisYColor { get; set; } = new Color(60, 255, 60);
+        public Color AxisZColor { get; set; } = new Color(60, 120, 255);
+    }
+
+    // Builds plain world-space line lists for debug display. Nothing here needs a GPU:
+    // the overlay draws the lines, and tests check the lists directly. Mesh transforms
+    // match the renderer (skinned root, node world, instanced copies).
+    public static class GltfInspection
+    {
+        // ---- single primitives ---------------------------------------------------------
+
+        // 12 edges of a box.
+        public static void AddBounds(List<GltfDebugLine> lines, BoundingBox box, Color color)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            Vector3 min = box.Min;
+            Vector3 max = box.Max;
+
+            Vector3 p000 = new Vector3(min.X, min.Y, min.Z);
+            Vector3 p100 = new Vector3(max.X, min.Y, min.Z);
+            Vector3 p010 = new Vector3(min.X, max.Y, min.Z);
+            Vector3 p110 = new Vector3(max.X, max.Y, min.Z);
+            Vector3 p001 = new Vector3(min.X, min.Y, max.Z);
+            Vector3 p101 = new Vector3(max.X, min.Y, max.Z);
+            Vector3 p011 = new Vector3(min.X, max.Y, max.Z);
+            Vector3 p111 = new Vector3(max.X, max.Y, max.Z);
+
+            lines.Add(new GltfDebugLine(p000, p100, color));
+            lines.Add(new GltfDebugLine(p010, p110, color));
+            lines.Add(new GltfDebugLine(p001, p101, color));
+            lines.Add(new GltfDebugLine(p011, p111, color));
+
+            lines.Add(new GltfDebugLine(p000, p010, color));
+            lines.Add(new GltfDebugLine(p100, p110, color));
+            lines.Add(new GltfDebugLine(p001, p011, color));
+            lines.Add(new GltfDebugLine(p101, p111, color));
+
+            lines.Add(new GltfDebugLine(p000, p001, color));
+            lines.Add(new GltfDebugLine(p100, p101, color));
+            lines.Add(new GltfDebugLine(p010, p011, color));
+            lines.Add(new GltfDebugLine(p110, p111, color));
+        }
+
+        // Three axis lines at origin, transformed by world.
+        public static void AddAxes(List<GltfDebugLine> lines, Vector3 origin, Matrix world, float length,
+            Color xColor, Color yColor, Color zColor)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+
+            Vector3 start = Vector3.Transform(origin, world);
+            Vector3 x = Vector3.TransformNormal(new Vector3(length, 0f, 0f), world);
+            Vector3 y = Vector3.TransformNormal(new Vector3(0f, length, 0f), world);
+            Vector3 z = Vector3.TransformNormal(new Vector3(0f, 0f, length), world);
+
+            lines.Add(new GltfDebugLine(start, start + x, xColor));
+            lines.Add(new GltfDebugLine(start, start + y, yColor));
+            lines.Add(new GltfDebugLine(start, start + z, zColor));
+        }
+
+        // Small three-line cross at a point.
+        public static void AddCross(List<GltfDebugLine> lines, Vector3 center, float size, Color color)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+
+            lines.Add(new GltfDebugLine(center - new Vector3(size, 0f, 0f), center + new Vector3(size, 0f, 0f), color));
+            lines.Add(new GltfDebugLine(center - new Vector3(0f, size, 0f), center + new Vector3(0f, size, 0f), color));
+            lines.Add(new GltfDebugLine(center - new Vector3(0f, 0f, size), center + new Vector3(0f, 0f, size), color));
+        }
+
+        // ---- mesh layers -----------------------------------------------------------------
+
+        // World matrix of one copy of a mesh, the same way the renderer draws it.
+        public static Matrix MeshCopyWorld(RuntimeMesh mesh, Matrix rootWorld, int copy)
+        {
+            if (mesh == null) throw new ArgumentNullException(nameof(mesh));
+
+            if (mesh.IsSkinned) return mesh.InstanceOffset(copy) * rootWorld;
+
+            Matrix nodeWorld = (mesh.NodeWorld ?? mesh.MeshNode?.WorldTransform ?? Matrix.Identity) * rootWorld;
+            return mesh.InstanceWorld(nodeWorld, copy);
+        }
+
+        private static Vector3 VertexWorld(RuntimeMesh mesh, VertexPositionColorNormalTextureTangentWeights vertex,
+            Matrix copyWorld, bool skinned)
+        {
+            Vector3 local = skinned ? ModelBounds.SkinVertex(mesh, vertex) : vertex.Position;
+            return Vector3.Transform(local, copyWorld);
+        }
+
+        // Unique triangle edges of a mesh. oneCopy is -1 for every copy, or a copy index.
+        public static void AddWireframe(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world, Color color,
+            int oneCopy = -1)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (mesh?.Vertices == null || mesh.Indices == null || mesh.Vertices.Length == 0 || mesh.Indices.Length == 0)
+                return;
+
+            bool skinned = mesh.IsSkinned;
+            int copies = Math.Max(1, mesh.InstanceCount);
+            int[] indices = mesh.Indices;
+
+            for (int copy = 0; copy < copies; copy++)
+            {
+                if (oneCopy >= 0 && copy != oneCopy) continue;
+                Matrix copyWorld = MeshCopyWorld(mesh, world, copy);
+                var seen = new HashSet<long>();
+
+                for (int t = 0; t + 2 < indices.Length; t += 3)
+                {
+                    int a = indices[t];
+                    int b = indices[t + 1];
+                    int c = indices[t + 2];
+                    if (!ValidIndex(a, mesh.Vertices.Length) || !ValidIndex(b, mesh.Vertices.Length) ||
+                        !ValidIndex(c, mesh.Vertices.Length))
+                    {
+                        continue;
+                    }
+
+                    AddEdge(lines, seen, mesh, copyWorld, skinned, a, b, color);
+                    AddEdge(lines, seen, mesh, copyWorld, skinned, b, c, color);
+                    AddEdge(lines, seen, mesh, copyWorld, skinned, c, a, color);
+                }
+            }
+        }
+
+        private static bool ValidIndex(int index, int length) => index >= 0 && index < length;
+
+        private static void AddEdge(List<GltfDebugLine> lines, HashSet<long> seen, RuntimeMesh mesh, Matrix copyWorld,
+            bool skinned, int a, int b, Color color)
+        {
+            if (a == b) return;
+            int low = Math.Min(a, b);
+            int high = Math.Max(a, b);
+            long key = ((long)low << 32) | (uint)high;
+            if (!seen.Add(key)) return;
+
+            Vector3 pa = VertexWorld(mesh, mesh.Vertices[a], copyWorld, skinned);
+            Vector3 pb = VertexWorld(mesh, mesh.Vertices[b], copyWorld, skinned);
+            lines.Add(new GltfDebugLine(pa, pb, color));
+        }
+
+        // Small cross at every vertex position.
+        public static void AddVertices(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world, float size, Color color)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (mesh?.Vertices == null || mesh.Vertices.Length == 0) return;
+
+            bool skinned = mesh.IsSkinned;
+            int copies = Math.Max(1, mesh.InstanceCount);
+
+            for (int copy = 0; copy < copies; copy++)
+            {
+                Matrix copyWorld = MeshCopyWorld(mesh, world, copy);
+                for (int i = 0; i < mesh.Vertices.Length; i++)
+                {
+                    Vector3 position = VertexWorld(mesh, mesh.Vertices[i], copyWorld, skinned);
+                    AddCross(lines, position, size, color);
+                }
+            }
+        }
+
+        // Line from every vertex along its normal. Normals are transformed by the copy
+        // world matrix and normalised; zero normals are skipped.
+        public static void AddNormals(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world, float length, Color color)
+        {
+            AddVectors(lines, mesh, world, length, color, tangent: false);
+        }
+
+        // Line from every vertex along its tangent.
+        public static void AddTangents(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world, float length, Color color)
+        {
+            AddVectors(lines, mesh, world, length, color, tangent: true);
+        }
+
+        private static void AddVectors(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world, float length,
+            Color color, bool tangent)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (mesh?.Vertices == null || mesh.Vertices.Length == 0) return;
+
+            bool skinned = mesh.IsSkinned;
+            int copies = Math.Max(1, mesh.InstanceCount);
+
+            for (int copy = 0; copy < copies; copy++)
+            {
+                Matrix copyWorld = MeshCopyWorld(mesh, world, copy);
+                for (int i = 0; i < mesh.Vertices.Length; i++)
+                {
+                    VertexPositionColorNormalTextureTangentWeights vertex = mesh.Vertices[i];
+                    Vector3 direction = tangent ? vertex.Tangent : vertex.Normal;
+                    if (direction.LengthSquared() < 1e-12f) continue;
+
+                    direction = Vector3.TransformNormal(direction, copyWorld);
+                    if (direction.LengthSquared() < 1e-12f) continue;
+                    direction.Normalize();
+
+                    Vector3 start = VertexWorld(mesh, vertex, copyWorld, skinned);
+                    lines.Add(new GltfDebugLine(start, start + direction * length, color));
+                }
+            }
+        }
+
+        // Line from the base (rest) position to the current morphed position for every
+        // vertex that moved. Needs MorphBaseVertices, which the loader keeps.
+        public static void AddMorphs(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world, Color color)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (mesh?.Vertices == null || mesh.MorphBaseVertices == null) return;
+
+            int count = Math.Min(mesh.Vertices.Length, mesh.MorphBaseVertices.Length);
+            if (count == 0) return;
+
+            bool skinned = mesh.IsSkinned;
+            int copies = Math.Max(1, mesh.InstanceCount);
+
+            for (int copy = 0; copy < copies; copy++)
+            {
+                Matrix copyWorld = MeshCopyWorld(mesh, world, copy);
+                for (int i = 0; i < count; i++)
+                {
+                    Vector3 before = VertexWorld(mesh, mesh.MorphBaseVertices[i], copyWorld, skinned);
+                    Vector3 after = VertexWorld(mesh, mesh.Vertices[i], copyWorld, skinned);
+                    if ((after - before).LengthSquared() < 1e-10f) continue;
+                    lines.Add(new GltfDebugLine(before, after, color));
+                }
+            }
+        }
+
+        // Bounds of one mesh, per copy or for one copy. Skinned meshes use skinned
+        // positions; all copies follow the renderer world matrices.
+        public static void AddMeshBounds(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world, Color color,
+            int oneCopy = -1)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (mesh?.Vertices == null || mesh.Vertices.Length == 0) return;
+
+            bool skinned = mesh.IsSkinned;
+            int copies = Math.Max(1, mesh.InstanceCount);
+
+            for (int copy = 0; copy < copies; copy++)
+            {
+                if (oneCopy >= 0 && copy != oneCopy) continue;
+                Matrix copyWorld = MeshCopyWorld(mesh, world, copy);
+
+                Vector3 min = new Vector3(float.MaxValue);
+                Vector3 max = new Vector3(float.MinValue);
+                for (int i = 0; i < mesh.Vertices.Length; i++)
+                {
+                    Vector3 p = VertexWorld(mesh, mesh.Vertices[i], copyWorld, skinned);
+                    min = Vector3.Min(min, p);
+                    max = Vector3.Max(max, p);
+                }
+
+                if (min.X == float.MaxValue) continue;
+                AddBounds(lines, new BoundingBox(min, max), color);
+            }
+        }
+
+        // ---- model layers ----------------------------------------------------------------
+
+        // Cross at the origin of every mesh node. A skinned mesh uses the actor origin.
+        public static void AddOrigins(List<GltfDebugLine> lines, RuntimeModel model, Matrix world, float size, Color color)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (model?.Meshes == null) return;
+
+            foreach (RuntimeMesh mesh in model.Meshes)
+            {
+                if (mesh?.MeshNode == null) continue;
+                Vector3 origin = mesh.IsSkinned
+                    ? Vector3.Transform(Vector3.Zero, world)
+                    : Vector3.Transform(mesh.MeshNode.WorldTransform.Translation, world);
+                AddCross(lines, origin, size, color);
+            }
+        }
+
+        // Cross at every joint node.
+        public static void AddJoints(List<GltfDebugLine> lines, RuntimeModel model, Matrix world, float size, Color color)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (model?.Nodes == null) return;
+
+            foreach (RuntimeNode node in model.Nodes)
+            {
+                if (node == null || !node.IsJoint) continue;
+                Vector3 position = Vector3.Transform(node.WorldTransform.Translation, world);
+                AddCross(lines, position, size, color);
+            }
+        }
+
+        // Line from every joint to its nearest joint ancestor. A joint with no joint
+        // ancestor (a skeleton root) has no line.
+        public static void AddSkeleton(List<GltfDebugLine> lines, RuntimeModel model, Matrix world, Color color)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (model?.Nodes == null) return;
+
+            foreach (RuntimeNode node in model.Nodes)
+            {
+                if (node == null || !node.IsJoint) continue;
+
+                RuntimeNode parent = node.Parent;
+                while (parent != null && !parent.IsJoint) parent = parent.Parent;
+                if (parent == null) continue;
+
+                Vector3 joint = Vector3.Transform(node.WorldTransform.Translation, world);
+                Vector3 parentJoint = Vector3.Transform(parent.WorldTransform.Translation, world);
+                lines.Add(new GltfDebugLine(joint, parentJoint, color));
+            }
+        }
+
+        // Whole-model bounds from ModelBounds, placed by world.
+        public static void AddObjectBounds(List<GltfDebugLine> lines, RuntimeModel model, Matrix world, Color color)
+        {
+            if (lines == null) throw new ArgumentNullException(nameof(lines));
+            if (model == null) return;
+
+            BoundingBox box = ModelBounds.Compute(model).Box;
+            if (box.Min.X > box.Max.X) return;
+
+            Vector3 min = new Vector3(float.MaxValue);
+            Vector3 max = new Vector3(float.MinValue);
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = new Vector3(
+                    (i & 1) == 0 ? box.Min.X : box.Max.X,
+                    (i & 2) == 0 ? box.Min.Y : box.Max.Y,
+                    (i & 4) == 0 ? box.Min.Z : box.Max.Z);
+                Vector3 point = Vector3.Transform(corner, world);
+                min = Vector3.Min(min, point);
+                max = Vector3.Max(max, point);
+            }
+
+            AddBounds(lines, new BoundingBox(min, max), color);
+        }
+
+        // ---- combined build --------------------------------------------------------------
+
+        public static List<GltfDebugLine> Build(RuntimeModel model, Matrix world, GltfInspectionOptions options)
+        {
+            if (model == null) throw new ArgumentNullException(nameof(model));
+            options ??= new GltfInspectionOptions();
+
+            var lines = new List<GltfDebugLine>();
+            List<RuntimeMesh> meshes = model.Meshes;
+
+            if (options.Axes)
+            {
+                AddAxes(lines, Vector3.Zero, world, options.AxesLength,
+                    options.AxisXColor, options.AxisYColor, options.AxisZColor);
+            }
+
+            if (options.Origins) AddOrigins(lines, model, world, options.VertexSize, options.OriginColor);
+            if (options.ObjectBounds) AddObjectBounds(lines, model, world, options.ObjectBoundsColor);
+            if (options.Joints) AddJoints(lines, model, world, options.JointSize, options.JointColor);
+            if (options.Skeleton) AddSkeleton(lines, model, world, options.BoneColor);
+
+            foreach (RuntimeMesh mesh in meshes)
+            {
+                if (mesh == null) continue;
+
+                if (options.Bounds) AddMeshBounds(lines, mesh, world, options.BoundsColor);
+                if (options.Wireframe) AddWireframe(lines, mesh, world, options.WireframeColor);
+                if (options.Vertices) AddVertices(lines, mesh, world, options.VertexSize, options.VertexColor);
+                if (options.Normals) AddNormals(lines, mesh, world, options.NormalLength, options.NormalColor);
+                if (options.Tangents) AddTangents(lines, mesh, world, options.TangentLength, options.TangentColor);
+                if (options.Morphs) AddMorphs(lines, mesh, world, options.MorphColor);
+            }
+
+            return lines;
+        }
+
+        public static List<GltfDebugLine> Build(GltfActor actor, GltfInspectionOptions options)
+        {
+            if (actor == null) throw new ArgumentNullException(nameof(actor));
+            return Build(actor.Model, actor.World, options);
+        }
+
+        // Highlight for a pick hit: bounds and wireframe of the hit mesh copy.
+        public static List<GltfDebugLine> BuildSelection(GltfPickHit hit, GltfInspectionOptions options = null)
+        {
+            var lines = new List<GltfDebugLine>();
+            if (hit?.Mesh == null) return lines;
+
+            options ??= new GltfInspectionOptions();
+            Matrix world = hit.Actor?.World ?? Matrix.Identity;
+            int copy = Math.Max(0, hit.InstanceIndex);
+
+            AddMeshBounds(lines, hit.Mesh, world, options.SelectionColor, copy);
+            AddWireframe(lines, hit.Mesh, world, options.SelectionColor, copy);
+            return lines;
+        }
+
+        public static List<GltfDebugLine> BuildSelection(GltfActor actor, GltfInspectionOptions options = null)
+        {
+            var lines = new List<GltfDebugLine>();
+            if (actor?.Model == null) return lines;
+
+            options ??= new GltfInspectionOptions();
+            AddObjectBounds(lines, actor.Model, actor.World, options.SelectionColor);
+            return lines;
+        }
+    }
+}

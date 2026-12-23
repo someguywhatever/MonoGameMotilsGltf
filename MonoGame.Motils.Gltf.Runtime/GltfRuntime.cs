@@ -409,6 +409,13 @@ namespace MonoGame.Motils.Gltf.Runtime
             return applied;
         }
 
+        // Makes a debug line overlay that draws with this runtime's device. The caller
+        // owns it and disposes it. See GltfDebugOverlay for layers and options.
+        public GltfDebugOverlay CreateDebugOverlay()
+        {
+            return new GltfDebugOverlay(GraphicsDevice);
+        }
+
         // Picks the nearest visible actor and mesh under a viewport pixel with the default
         // camera. Returns null when nothing is hit. See GltfPicker.Pick for options.
         public GltfPickHit Pick(Vector2 screenPosition, GltfPickOptions options = null)

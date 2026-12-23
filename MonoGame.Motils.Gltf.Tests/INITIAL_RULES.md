@@ -44,6 +44,49 @@ redesign. Update this file when a rule changes; do not delete it.
 - Phase 6: debug overlay.
 - Phase 7: animation and geometry edit helpers.
 
+## Phase 6 result
+
+Debug lines (CPU, no GPU):
+
+- `GltfInspection.cs`: `GltfDebugLine` (world A, B, color), `GltfInspectionOptions`
+  (one switch per layer, size and color per layer; every layer is off by default) and
+  `GltfInspection`. Layers: `Bounds` (per-mesh box per copy), `ObjectBounds` (whole-model
+  box), `Origins` (cross at each mesh node origin), `Axes` (X/Y/Z at the model origin),
+  `Wireframe` (unique triangle edges per copy), `Vertices` (cross per vertex), `Normals`
+  and `Tangents` (line per vertex), `Skeleton` (joint to nearest joint ancestor),
+  `Joints` (cross per joint) and `Morphs` (base to current position for moved vertices).
+- `GltfInspection.Build(model, world, options)` and `Build(actor, options)` return the
+  combined list. `BuildSelection(hit, options)` highlights the hit mesh copy (bounds +
+  wireframe in the selection color); `BuildSelection(actor, options)` highlights an
+  actor with its object bounds.
+- `GltfDebugOverlay` draws lines with its own `BasicEffect` and `VertexPositionColor`
+  line list, after the scene draw with the same view and projection. It has `Options`,
+  `Visible`, `DepthTest`, `Clear`, `AddLines`, `Add(model, world)`, `Add(actor)`,
+  `Add(hit)` and `Draw(view, projection)`. It does not change the model shaders or the
+  normal draw path. `GltfRuntime.CreateDebugOverlay()` makes one on the runtime device.
+
+Reports (CPU, no GPU):
+
+- `GltfInspectionReport.Hierarchy(model)`: node tree, two spaces per depth, with mesh,
+  skin, joint and hidden flags.
+- `Meshes(model)`: per mesh: vertex and triangle counts, instances, technique, skin
+  bone count, morph count and weights.
+- `Materials(model)`: per mesh: material index and name, alpha mode, double-sided and
+  unlit flags, main texture slot names.
+- `Textures(model)`: one line per model texture entry with size or missing/disposed.
+- `Animation(model)`: current clip, time and play state, clip list, mesh bone and morph
+  state, and skin joint counts. Numbers use invariant culture.
+
+Covered by CPU-only tests (12 new): bounds edges, axes with world transform, wireframe
+unique edges per copy and single copy, vertex crosses, normals and tangents (zero
+skipped), skeleton joint chain with non-joint gap and actor placement, morph lines for
+moved vertices, option switches, selection hit copy and actor bounds, hierarchy text,
+mesh/material/texture/animation reports.
+
+Not yet covered: the GPU overlay draw (`BasicEffect` lines), a text font pass, and a
+visual proof in a demo app. Selected subsets of geometry still use the existing
+`GltfRenderer.DrawPrepared`; the overlay adds highlights but no new render mode.
+
 ## Phase 5 result
 
 Camera:
