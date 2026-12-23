@@ -46,17 +46,9 @@ namespace MonoGame.Motils.Gltf.Runtime
         private readonly List<int> _rootNodes = new List<int>();
         private RuntimeNode _rootNode;
 
-        private sealed class GeometryBuffers
-        {
-            public VertexBuffer Vertices;
-            public IndexBuffer Indices;
-            public int VertexCount;
-            public int IndexCount;
-        }
-
-        private readonly Dictionary<(VertexPositionColorNormalTextureTangentWeights[], int[]), GeometryBuffers>
+        private readonly Dictionary<(VertexPositionColorNormalTextureTangentWeights[], int[]), RuntimeGeometryBuffers>
             _geometryBuffers =
-                new Dictionary<(VertexPositionColorNormalTextureTangentWeights[], int[]), GeometryBuffers>();
+                new Dictionary<(VertexPositionColorNormalTextureTangentWeights[], int[]), RuntimeGeometryBuffers>();
 
         private bool _restCaptured;
         private bool _bindCaptured;
@@ -182,7 +174,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                 GetOrCreateGeometryBuffers(device, mesh);
         }
 
-        private GeometryBuffers GetOrCreateGeometryBuffers(GraphicsDevice device, RuntimeMesh mesh)
+        private RuntimeGeometryBuffers GetOrCreateGeometryBuffers(GraphicsDevice device, RuntimeMesh mesh)
         {
             if (device == null || mesh?.Vertices == null || mesh.Indices == null ||
                 mesh.Vertices.Length == 0 || mesh.Indices.Length == 0)
@@ -191,29 +183,48 @@ namespace MonoGame.Motils.Gltf.Runtime
             }
 
             var key = (mesh.Vertices, mesh.Indices);
-            if (_geometryBuffers.TryGetValue(key, out GeometryBuffers existing) &&
-                existing.Vertices != null && !existing.Vertices.IsDisposed &&
-                existing.Indices != null && !existing.Indices.IsDisposed)
-            {
+            if (_geometryBuffers.TryGetValue(key, out RuntimeGeometryBuffers existing) && existing.IsValid)
                 return existing;
+
+            // A stale local entry lost its buffers (device reset or disposal). Drop its use first.
+            if (existing != null)
+            {
+                _geometryBuffers.Remove(key);
+                ReleaseLocalGeometry(key.Item1, key.Item2);
             }
 
-            var buffers = new GeometryBuffers
+            RuntimeGeometryBuffers buffers = ResourcePool != null
+                ? AcquirePooledGeometry(mesh.Vertices, mesh.Indices)
+                : CreateGeometryBuffers(device, mesh.Vertices, mesh.Indices);
+
+            _geometryBuffers[key] = buffers;
+            return buffers;
+        }
+
+        private RuntimeGeometryBuffers AcquirePooledGeometry(
+            VertexPositionColorNormalTextureTangentWeights[] vertices, int[] indices)
+        {
+            if (!ReferenceEquals(ResourcePool.Device, Device) && Device != null)
+                throw new InvalidOperationException("The resource pool belongs to a different graphics device.");
+            return ResourcePool.AcquireGeometry(vertices, indices);
+        }
+
+        internal static RuntimeGeometryBuffers CreateGeometryBuffers(GraphicsDevice device,
+            VertexPositionColorNormalTextureTangentWeights[] vertices, int[] indices)
+        {
+            var buffers = new RuntimeGeometryBuffers
             {
                 Vertices = new VertexBuffer(device,
                     VertexPositionColorNormalTextureTangentWeights.VertexDeclaration,
-                    mesh.Vertices.Length, BufferUsage.WriteOnly),
+                    vertices.Length, BufferUsage.WriteOnly),
                 Indices = new IndexBuffer(device, IndexElementSize.ThirtyTwoBits,
-                    mesh.Indices.Length, BufferUsage.WriteOnly),
-                VertexCount = mesh.Vertices.Length,
-                IndexCount = mesh.Indices.Length
+                    indices.Length, BufferUsage.WriteOnly),
+                VertexCount = vertices.Length,
+                IndexCount = indices.Length
             };
 
-            buffers.Vertices.SetData(mesh.Vertices);
-            buffers.Indices.SetData(mesh.Indices);
-
-            if (existing != null) ReleaseGeometryBuffers(existing);
-            _geometryBuffers[key] = buffers;
+            buffers.Vertices.SetData(vertices);
+            buffers.Indices.SetData(indices);
             return buffers;
         }
 
@@ -225,46 +236,76 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (mesh?.Vertices == null || mesh.Indices == null) return false;
 
             var key = (mesh.Vertices, mesh.Indices);
-            if (!_geometryBuffers.TryGetValue(key, out GeometryBuffers buffers)) return false;
-            if (buffers.Vertices == null || buffers.Vertices.IsDisposed) return false;
-            if (buffers.Indices == null || buffers.Indices.IsDisposed) return false;
+            if (!_geometryBuffers.TryGetValue(key, out RuntimeGeometryBuffers buffers)) return false;
+            if (!buffers.IsValid) return false;
 
             vertexBuffer = buffers.Vertices;
             indexBuffer = buffers.Indices;
             return true;
         }
 
+        // Drops this model's use of every geometry buffer it holds. Buffers still used by
+        // another model stay alive in the shared pool; unshared buffers are disposed.
         public void ReleaseGeometryBuffers()
         {
-            foreach (GeometryBuffers buffers in _geometryBuffers.Values)
-                ReleaseGeometryBuffers(buffers);
+            foreach (KeyValuePair<(VertexPositionColorNormalTextureTangentWeights[], int[]), RuntimeGeometryBuffers> pair in _geometryBuffers)
+                ReleaseLocalGeometry(pair.Key.Item1, pair.Key.Item2, pair.Value);
 
             _geometryBuffers.Clear();
         }
 
-        private static void ReleaseGeometryBuffers(GeometryBuffers buffers)
+        private void ReleaseLocalGeometry(VertexPositionColorNormalTextureTangentWeights[] vertices, int[] indices,
+            RuntimeGeometryBuffers known = null)
         {
-            buffers.Vertices?.Dispose();
-            buffers.Indices?.Dispose();
-            buffers.Vertices = null;
-            buffers.Indices = null;
+            if (ResourcePool != null)
+            {
+                ResourcePool.ReleaseGeometry(vertices, indices);
+                return;
+            }
+
+            _ = known;
+            // Hand-built models with no pool own their buffers directly.
+            if (known != null) known.DisposeResources();
         }
 
         public void ReleaseTextures()
         {
             var disposed = new HashSet<Texture2D>();
+            int released = 0;
 
+            // Model textures are borrowed from the shared pool (or added by the caller).
+            // Release one use per dictionary entry; duplicates in one model were acquired
+            // once per entry by the loader.
             foreach (Texture2D texture in _textures.Values)
-                if (texture != null && disposed.Add(texture)) texture.Dispose();
+            {
+                if (texture == null) continue;
+                released++;
+                if (ResourcePool != null)
+                {
+                    ResourcePool.ReleaseTexture(texture);
+                    continue;
+                }
 
+                if (disposed.Add(texture) && !texture.IsDisposed) texture.Dispose();
+            }
+
+            // Folded and composed maps are made per model and are never pooled.
             foreach (RuntimeMesh mesh in _meshes)
+            {
                 foreach (Texture2D owned in mesh.OwnedTextures)
-                    if (owned != null && disposed.Add(owned)) owned.Dispose();
+                {
+                    if (owned == null) continue;
+                    if (ResourcePool != null && _textures.Values.Contains(owned)) continue;
+                    if (disposed.Add(owned) && !owned.IsDisposed) owned.Dispose();
+                    released++;
+                }
+                mesh.OwnedTextures.Clear();
+            }
 
             _textures.Clear();
 
-            if (disposed.Count > 0)
-                Log.Line($"[textures] released {disposed.Count} texture(s) with '{_name}'");
+            if (released > 0)
+                Log.Line($"[textures] released {released} texture use(s) with '{_name}'");
         }
 
         public void ReleaseGpuResources()
@@ -346,7 +387,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                 mesh.ApplyMorphWeights();
 
                 if (mesh.Vertices != null && mesh.Indices != null &&
-                    _geometryBuffers.TryGetValue((mesh.Vertices, mesh.Indices), out GeometryBuffers buffers) &&
+                    _geometryBuffers.TryGetValue((mesh.Vertices, mesh.Indices), out RuntimeGeometryBuffers buffers) &&
                     buffers.Vertices != null && !buffers.Vertices.IsDisposed)
                 {
                     buffers.Vertices.SetData(mesh.Vertices);

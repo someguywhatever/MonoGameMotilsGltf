@@ -9,10 +9,20 @@ namespace MonoGame.Motils.Gltf.Runtime
 {
     // Builds a MonoGame RuntimeModel from a parsed Core GltfModel: decodes images, folds material
     // maps, uploads geometry buffers and prepares animation playback.
-    public class GLTFLoader
+    public class GLTFLoader : IDisposable
     {
         private readonly GraphicsDevice _graphicsDevice;
         private readonly Effect _effect;
+        private GltfResourcePool _pool;
+
+        // One conversion cache per loader: two models loaded from the same Core model share
+        // runtime vertex arrays, so they also share one pooled GPU buffer pair.
+        private readonly Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]> _vertexCache =
+            new Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]>();
+
+        // Parsed Core models by path, so loading the same file again shares its resources.
+        private readonly Dictionary<string, (long Stamp, long Length, GltfModel Model)> _coreCache =
+            new Dictionary<string, (long Stamp, long Length, GltfModel Model)>();
 
         public GLTFLoader(GraphicsDevice graphicsDevice, Effect effect = null)
         {
@@ -22,13 +32,28 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         public Effect Effect => _effect;
 
+        // The shared GPU resource pool this loader hands to every model it builds.
+        // Created on the first load. Disposed with the loader.
+        public GltfResourcePool Pool => _pool;
+
         // Set when this loader belongs to a GltfRuntime. Actors it creates then draw with
         // the runtime's renderer and default camera.
         internal GltfRuntime Runtime { get; set; }
 
         public RuntimeModel LoadCompleteModel(string filePath)
         {
-            GltfModel parsed = new GltfLoader().Load(filePath);
+            if (string.IsNullOrEmpty(filePath)) throw new ArgumentNullException(nameof(filePath));
+
+            string fullPath = Path.GetFullPath(filePath);
+            var info = new FileInfo(fullPath);
+            long stamp = info.Exists ? info.LastWriteTimeUtc.Ticks : 0;
+            long length = info.Exists ? info.Length : 0;
+
+            if (_coreCache.TryGetValue(fullPath, out var cached) && cached.Stamp == stamp && cached.Length == length)
+                return Load(cached.Model);
+
+            GltfModel parsed = new GltfLoader().Load(fullPath);
+            _coreCache[fullPath] = (stamp, length, parsed);
             return Load(parsed);
         }
 
@@ -44,8 +69,11 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (_graphicsDevice == null)
                 throw new InvalidOperationException("GLTFLoader needs a GraphicsDevice to create runtime resources.");
 
+            _pool ??= new GltfResourcePool(_graphicsDevice);
+
             var model = new RuntimeModel(core.Name ?? "Model")
             {
+                ResourcePool = _pool,
                 ExtensionsUsed = core.ExtensionsUsed != null ? new List<string>(core.ExtensionsUsed) : new List<string>(),
                 ExtensionsRequired = core.ExtensionsRequired != null ? new List<string>(core.ExtensionsRequired) : new List<string>(),
                 SourceCameraCount = core.SourceCameraCount,
@@ -57,9 +85,9 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             CreateNodes(core, model);
             CreateSkins(core, model);
-            // Kept for the life of the model so later geometry updates convert into the same cache.
-            var vertexCache = new Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]>();
-            CreateMeshes(core, model, imageTextures, vertexCache);
+            // The loader's conversion cache is shared by every model it builds, so two models
+            // from one Core model share runtime vertex arrays and pooled GPU buffers.
+            CreateMeshes(core, model, imageTextures, _vertexCache);
             CreateAnimations(core, model);
 
             var roots = new List<int>(core.RootNodeIndices ?? new List<int>());
@@ -87,7 +115,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             };
 
             model.Device = _graphicsDevice;
-            model.ConvertVertices = source => ConvertVertices(source, vertexCache);
+            model.ConvertVertices = source => ConvertVertices(source, _vertexCache);
             model.ReloadImage = (imageIndex, image) => ReloadImage(model, core, imageTextures, imageIndex, image);
 
             CreateLights(core, model);
@@ -125,9 +153,9 @@ namespace MonoGame.Motils.Gltf.Runtime
 
                 try
                 {
-                    using var stream = new MemoryStream(image.Bytes);
-                    Texture2D texture = TextureDecode.Decode(_graphicsDevice, stream);
-                    texture.Name = image.Name ?? $"Image_{image.ImageIndex}";
+                    // Images with the same bytes share one pooled texture across loads.
+                    Texture2D texture = _pool.AcquireTexture(image.Bytes, image.MimeType ?? "image/png",
+                        image.Name ?? $"Image_{image.ImageIndex}");
                     imageTextures[image.ImageIndex] = texture;
                     Log.Line($"Loaded image [{image.ImageIndex}]: {texture.Name} ({texture.Width}x{texture.Height})");
                 }
@@ -1374,10 +1402,10 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (image == null || image.Bytes == null || image.Bytes.Length == 0)
                 throw new ArgumentException($"Image {imageIndex} has no encoded data.", nameof(image));
 
-            Texture2D replacement;
-            using (var stream = new MemoryStream(image.Bytes))
-                replacement = TextureDecode.Decode(_graphicsDevice, stream);
-            replacement.Name = image.Name ?? $"Image_{imageIndex}";
+            // Acquire the texture for the new bytes from the shared pool (decoded once, or
+            // reused when another model already holds the same bytes).
+            Texture2D replacement = _pool.AcquireTexture(image.Bytes, image.MimeType ?? "image/png",
+                image.Name ?? $"Image_{imageIndex}");
 
             imageTextures.TryGetValue(imageIndex, out Texture2D old);
             imageTextures[imageIndex] = replacement;
@@ -1393,13 +1421,9 @@ namespace MonoGame.Motils.Gltf.Runtime
                 }
             }
 
-            if (old != null && !ReferenceEquals(old, replacement) && !old.IsDisposed)
-            {
-                bool stillUsed = false;
-                foreach (KeyValuePair<int, Texture2D> pair in imageTextures)
-                    if (ReferenceEquals(pair.Value, old)) { stillUsed = true; break; }
-                if (!stillUsed) old.Dispose();
-            }
+            // Drop this model's use of the old texture. Other models keep theirs.
+            if (old != null && !ReferenceEquals(old, replacement))
+                _pool.ReleaseTexture(old);
 
             Log.Line($"[runtime] replaced image [{imageIndex}] '{replacement.Name}' ({replacement.Width}x{replacement.Height})");
         }
@@ -1530,6 +1554,14 @@ namespace MonoGame.Motils.Gltf.Runtime
             for (int i = 0; i < source.Length; i++)
                 result[i] = new Vector3(source[i].X, source[i].Y, source[i].Z);
             return result;
+        }
+
+        // Disposes the shared pool. Release or dispose every model built by this loader
+        // first; the pool disposes whatever uses remain.
+        public void Dispose()
+        {
+            _pool?.Dispose();
+            _coreCache.Clear();
         }
     }
 }

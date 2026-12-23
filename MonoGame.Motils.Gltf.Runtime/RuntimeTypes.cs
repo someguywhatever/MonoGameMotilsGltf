@@ -699,7 +699,10 @@ namespace MonoGame.Motils.Gltf.Runtime
         public RuntimeMesh CloneInstance()
         {
             var clone = (RuntimeMesh)MemberwiseClone();
-            clone._ownedTextures = new List<Texture2D>(_ownedTextures);
+            // Folded/composed maps stay owned by the source mesh. The clone borrows the
+            // same texture references but owns none, so disposing the clone never disposes
+            // the source's textures a second time.
+            clone._ownedTextures = new List<Texture2D>();
             clone.Bones = new List<RuntimeBone>();
             clone.BoneMatrices = new Matrix[BoneMatrices.Length];
             for (int i = 0; i < clone.BoneMatrices.Length; i++)

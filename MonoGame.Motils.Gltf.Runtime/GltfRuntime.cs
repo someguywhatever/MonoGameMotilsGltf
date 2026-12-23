@@ -592,6 +592,9 @@ namespace MonoGame.Motils.Gltf.Runtime
             _fitOffsets.Clear();
             _gridCells.Clear();
 
+            // Every actor has released its uses; dispose the shared pool's leftovers.
+            Loader?.Dispose();
+
             Renderer?.Dispose();
             Environment?.Dispose();
             _displayEffect?.Dispose();

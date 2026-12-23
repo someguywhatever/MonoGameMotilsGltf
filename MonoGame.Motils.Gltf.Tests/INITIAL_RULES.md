@@ -44,6 +44,35 @@ redesign. Update this file when a rule changes; do not delete it.
 - Phase 6: debug overlay.
 - Phase 7: animation and geometry edit helpers.
 
+## Phase 4 result
+
+`RuntimeResourcePool.cs` adds `GltfResourcePool`, one per `GLTFLoader`. Models built by
+the loader borrow from it through `GltfResourcePool`:
+
+- Textures are keyed by content (`TextureKey`: bytes + mime, FNV-1a hash). Two models
+  with the same image bytes share one `Texture2D`. Decode failure is caught and logged.
+- Geometry buffers are keyed by the vertex and index array identity (`GeometryKey`).
+  Two models from the same Core model share conversion arrays (one `_vertexCache` per
+  loader) and one `VertexBuffer`/`IndexBuffer` pair.
+- `SharedResourceTable<TKey,TValue>` counts uses: `Acquire`, `Release(key)`,
+  `ReleaseValue(value)`, `DisposeAll`. The last release disposes the value.
+- `RuntimeModel.ReleaseGpuResources()` releases one use per texture entry and per
+  geometry pair. Pooled resources stay alive while another model holds a use. Folded
+  and composed maps in `RuntimeMesh.OwnedTextures` stay model-owned and are disposed
+  once, then the list is cleared. Hand-built models with no pool still own their
+  buffers directly.
+- `GLTFLoader` implements `IDisposable`; `GltfRuntime.Dispose` disposes the loader after
+  the actors. `GLTFLoader.LoadCompleteModel` caches parsed Core models by full path,
+  stamp and length, so a second load of the same file shares arrays and buffers.
+- `GLTFLoader.Pool` exposes the pool. `RuntimeModel.ResourcePool` is internal.
+- `RuntimeMesh.CloneInstance` now gives the clone an empty `OwnedTextures` list, so the
+  clone borrows textures and never disposes the source's maps.
+
+Covered by CPU-only tests: table sharing, last-use dispose, `DisposeAll`, release by
+value, content key and geometry key equality, pool constructor check, clone ownership,
+release without a pool. Not yet covered by a GPU proof: real texture and buffer sharing
+on a device. That proof belongs with the GPU proof demo.
+
 ## Phase 3 result
 
 Runtime update APIs in `RuntimeModel.Updates.cs`:

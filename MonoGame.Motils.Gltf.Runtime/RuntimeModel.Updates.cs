@@ -19,6 +19,10 @@ namespace MonoGame.Motils.Gltf.Runtime
         // The device used for geometry buffer uploads. Set by GLTFLoader.
         public GraphicsDevice Device { get; internal set; }
 
+        // Shared GPU resource pool this model borrows textures and geometry from. Null for
+        // hand-built models, which own their resources directly. Set by GLTFLoader.
+        internal GltfResourcePool ResourcePool { get; set; }
+
         public int PendingUpdateCount => _pendingUpdates.Count;
 
         // Loader-supplied hooks. They read the Core model this RuntimeModel was built from.
@@ -298,8 +302,8 @@ namespace MonoGame.Motils.Gltf.Runtime
             int released = 0;
             foreach (var key in stale)
             {
-                if (!_geometryBuffers.Remove(key, out GeometryBuffers buffers)) continue;
-                ReleaseGeometryBuffers(buffers);
+                if (!_geometryBuffers.Remove(key, out RuntimeGeometryBuffers buffers)) continue;
+                ReleaseLocalGeometry(key.Item1, key.Item2, buffers);
                 released++;
             }
             return released;
@@ -315,7 +319,8 @@ namespace MonoGame.Motils.Gltf.Runtime
                 if (ReferenceEquals(other.Vertices, oldKey.Item1) && ReferenceEquals(other.Indices, oldKey.Item2))
                     return;
 
-            if (_geometryBuffers.Remove(oldKey, out GeometryBuffers buffers)) ReleaseGeometryBuffers(buffers);
+            if (_geometryBuffers.Remove(oldKey, out RuntimeGeometryBuffers buffers))
+                ReleaseLocalGeometry(oldKey.Item1, oldKey.Item2, buffers);
         }
 
         internal static Vector3[] ConvertVectors(System.Numerics.Vector3[] source)

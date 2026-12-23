@@ -50,6 +50,7 @@ namespace MonoGame.Motils.Gltf.Tests
 
             DocumentTests.RunAll(_root, _models);
             RuntimeUpdateTests.RunAll();
+            ResourcePoolTests.RunAll();
 
             return Harness.Summary();
         }
