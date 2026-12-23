@@ -253,6 +253,8 @@ namespace MonoGame.Motils.Gltf.Core
         public int ImageIndex { get; set; }
         // Persistent editor identity. It survives save and reload and is not a glTF array index.
         public int EditId { get; internal set; }
+        // Position in the source JSON images list, or -1 for an image added by the document.
+        public int SourceImageIndex { get; internal set; } = -1;
         public string Name { get; set; }
         public string MimeType { get; set; }
         public byte[] Bytes { get; set; }
@@ -285,6 +287,13 @@ namespace MonoGame.Motils.Gltf.Core
         public List<int> JointIndices { get; set; } = new List<int>();
         public List<Matrix> InverseBindMatrices { get; set; } = new List<Matrix>();
         public int? SkeletonRootIndex { get; set; }
+
+        // Position in the source JSON skins list, or -1 for a skin added by the document.
+        public int SourceSkinIndex { get; internal set; } = -1;
+
+        // True when the document changed the joints or bind matrices, so save writes a new
+        // inverseBindMatrices accessor.
+        internal bool InverseBindMatricesDirty { get; set; }
     }
 
     public enum GltfLightType

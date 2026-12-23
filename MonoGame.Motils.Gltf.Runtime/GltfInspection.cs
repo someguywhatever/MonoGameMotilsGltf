@@ -431,19 +431,28 @@ namespace MonoGame.Motils.Gltf.Runtime
             return Build(actor.Model, actor.World, options);
         }
 
+        // Highlight for one runtime mesh chosen directly, for example from the hierarchy.
+        // It draws the mesh bounds and wireframe in the selection color. oneCopy is -1
+        // for every copy, or a copy index.
+        public static List<GltfDebugLine> BuildSelection(RuntimeMesh mesh, Matrix world,
+            int oneCopy = -1, GltfInspectionOptions options = null)
+        {
+            var lines = new List<GltfDebugLine>();
+            if (mesh?.Vertices == null || mesh.Vertices.Length == 0) return lines;
+
+            options ??= new GltfInspectionOptions();
+            AddMeshBounds(lines, mesh, world, options.SelectionColor, oneCopy);
+            AddWireframe(lines, mesh, world, options.SelectionColor, oneCopy);
+            return lines;
+        }
+
         // Highlight for a pick hit: bounds and wireframe of the hit mesh copy.
         public static List<GltfDebugLine> BuildSelection(GltfPickHit hit, GltfInspectionOptions options = null)
         {
-            var lines = new List<GltfDebugLine>();
-            if (hit?.Mesh == null) return lines;
+            if (hit?.Mesh == null) return new List<GltfDebugLine>();
 
-            options ??= new GltfInspectionOptions();
             Matrix world = hit.Actor?.World ?? Matrix.Identity;
-            int copy = Math.Max(0, hit.InstanceIndex);
-
-            AddMeshBounds(lines, hit.Mesh, world, options.SelectionColor, copy);
-            AddWireframe(lines, hit.Mesh, world, options.SelectionColor, copy);
-            return lines;
+            return BuildSelection(hit.Mesh, world, Math.Max(0, hit.InstanceIndex), options);
         }
 
         public static List<GltfDebugLine> BuildSelection(GltfActor actor, GltfInspectionOptions options = null)

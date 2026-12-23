@@ -78,6 +78,7 @@ namespace MonoGame.Motils.Gltf.Core
 
             ctx.MeshIndexMap = SaveMeshes(ctx);
             SaveNodes(ctx);
+            SaveSkins(ctx);
             SaveNodeReferences(ctx);
             SaveAnimations(ctx);
             SaveScenes(ctx);
@@ -519,8 +520,7 @@ namespace MonoGame.Motils.Gltf.Core
             return nodeMap;
         }
 
-        // Skins and animations name nodes by index. Remap them when nodes were removed.
-        // A joint and a skeleton root cannot be removed, so they must all resolve.
+        // Animations name nodes by index. Remap them when nodes were removed.
         private void SaveNodeReferences(SaveContext ctx)
         {
             JsonArray sourceNodes = ctx.Root["nodes"] as JsonArray;
@@ -530,41 +530,6 @@ namespace MonoGame.Motils.Gltf.Core
             if (sameShape) return;
 
             Dictionary<int, int> nodeMap = BuildNodeMap();
-
-            if (ctx.Root["skins"] is JsonArray skins)
-            {
-                foreach (JsonObject skin in skins.OfType<JsonObject>())
-                {
-                    int[] joints = ReadIntArray(skin["joints"]);
-                    if (joints != null)
-                    {
-                        var mapped = new List<int>(joints.Length);
-                        foreach (int old in joints)
-                        {
-                            if (!nodeMap.TryGetValue(old, out int mappedIndex))
-                                throw new InvalidOperationException("A skin joint node is missing from the document. Remove the joint from the skin first.");
-                            mapped.Add(mappedIndex);
-                        }
-                        if (!IntArrayEquals(joints, mapped))
-                        {
-                            skin["joints"] = IntArray(mapped);
-                            ctx.JsonChanged = true;
-                        }
-                    }
-
-                    int? skeleton = ReadInt(skin["skeleton"]);
-                    if (skeleton.HasValue)
-                    {
-                        if (!nodeMap.TryGetValue(skeleton.Value, out int mappedIndex))
-                            throw new InvalidOperationException("A skin skeleton node is missing from the document.");
-                        if (mappedIndex != skeleton.Value)
-                        {
-                            skin["skeleton"] = mappedIndex;
-                            ctx.JsonChanged = true;
-                        }
-                    }
-                }
-            }
 
             if (ctx.Root["animations"] is JsonArray animations)
             {
@@ -1605,38 +1570,207 @@ namespace MonoGame.Motils.Gltf.Core
 
         private void SaveImages(SaveContext ctx)
         {
-            if (_imageBytes.Count == 0) return;
-
-            JsonArray images = ctx.Root["images"] as JsonArray;
-            foreach (KeyValuePair<int, byte[]> pair in _imageBytes.OrderBy(p => p.Key))
+            JsonArray sourceImages = ctx.Root["images"] as JsonArray;
+            if (Model.Images.Count == 0)
             {
-                int index = pair.Key;
-                int view = ctx.AddBufferView(pair.Value, null);
-                JsonObject json;
-
-                if (images != null && index < images.Count && images[index] is JsonObject existing)
+                if (sourceImages != null && sourceImages.Count > 0)
                 {
-                    json = existing;
+                    ctx.Root.Remove("images");
+                    ctx.JsonChanged = true;
                 }
-                else
+                return;
+            }
+
+            var rebuilt = new JsonArray();
+            bool changed = false;
+            for (int i = 0; i < Model.Images.Count; i++)
+            {
+                GltfImage image = Model.Images[i];
+                if (image == null) throw new InvalidOperationException($"Image {i} is null.");
+                image.ImageIndex = i;
+
+                JsonObject json = null;
+                if (image.SourceImageIndex >= 0 && sourceImages != null &&
+                    image.SourceImageIndex < sourceImages.Count &&
+                    sourceImages[image.SourceImageIndex] is JsonObject sourceImage)
+                    json = (JsonObject)sourceImage.DeepClone();
+                bool added = json == null;
+                if (added)
                 {
-                    if (images == null)
-                    {
-                        images = new JsonArray();
-                        ctx.Root["images"] = images;
-                    }
-                    while (images.Count < index) images.Add(new JsonObject());
                     json = new JsonObject();
-                    GltfImage typed = Model.Images.FirstOrDefault(i => i.ImageIndex == index);
-                    if (typed != null && !string.IsNullOrEmpty(typed.Name)) json["name"] = typed.Name;
-                    images.Add(json);
+                    if (!string.IsNullOrEmpty(image.Name)) json["name"] = image.Name;
                 }
 
-                json["mimeType"] = _imageMime[index];
-                json["bufferView"] = view;
-                json.Remove("uri");
+                if (_imageBytes.TryGetValue(i, out byte[] bytes))
+                {
+                    int view = ctx.AddBufferView(bytes, null);
+                    json["mimeType"] = _imageMime[i];
+                    json["bufferView"] = view;
+                    json.Remove("uri");
+                    changed = true;
+                }
+                else if (added)
+                {
+                    changed = true;
+                }
+                rebuilt.Add(json);
+            }
+
+            if (sourceImages == null || sourceImages.Count != rebuilt.Count)
+                changed = true;
+            else
+            {
+                for (int i = 0; i < Model.Images.Count; i++)
+                    if (Model.Images[i].SourceImageIndex != i) { changed = true; break; }
+            }
+
+            if (changed)
+            {
+                ctx.Root["images"] = rebuilt;
                 ctx.JsonChanged = true;
             }
+        }
+
+        // ---- skins -------------------------------------------------------------------------
+
+        private void SaveSkins(SaveContext ctx)
+        {
+            JsonArray sourceSkins = ctx.Root["skins"] as JsonArray;
+            if (Model.Skins.Count == 0)
+            {
+                if (sourceSkins != null && sourceSkins.Count > 0)
+                {
+                    ctx.Root.Remove("skins");
+                    ctx.JsonChanged = true;
+                }
+                return;
+            }
+
+            Dictionary<int, int> nodeMap = BuildNodeMap();
+            int[] MapJoints(int[] joints)
+            {
+                if (joints == null) return Array.Empty<int>();
+                var mapped = new int[joints.Length];
+                for (int k = 0; k < joints.Length; k++)
+                    mapped[k] = nodeMap.TryGetValue(joints[k], out int current) ? current : joints[k];
+                return mapped;
+            }
+
+            var rebuilt = new JsonArray();
+            bool changed = false;
+            for (int i = 0; i < Model.Skins.Count; i++)
+            {
+                GltfSkin skin = Model.Skins[i];
+                if (skin == null) throw new InvalidOperationException($"Skin {i} is null.");
+                int[] joints = skin.JointIndices != null ? skin.JointIndices.ToArray() : Array.Empty<int>();
+
+                JsonObject json = null;
+                if (skin.SourceSkinIndex >= 0 && sourceSkins != null &&
+                    skin.SourceSkinIndex < sourceSkins.Count &&
+                    sourceSkins[skin.SourceSkinIndex] is JsonObject sourceSkin)
+                    json = (JsonObject)sourceSkin.DeepClone();
+                bool added = json == null;
+                if (added) json = new JsonObject();
+
+                bool skinChanged = added;
+                int[] sourceJoints = ReadIntArray(json["joints"]);
+                bool sameJointNodes = sourceJoints != null && IntArrayEquals(MapJoints(sourceJoints), joints);
+                if (added || !IntArrayEquals(sourceJoints, joints))
+                {
+                    json["joints"] = IntArray(joints);
+                    skinChanged = true;
+                }
+
+                int? originalSkeleton = ReadInt(json["skeleton"]);
+                if (skin.SkeletonRootIndex.HasValue)
+                {
+                    if (added || originalSkeleton != skin.SkeletonRootIndex.Value)
+                    {
+                        json["skeleton"] = skin.SkeletonRootIndex.Value;
+                        skinChanged = true;
+                    }
+                }
+                else if (json["skeleton"] != null)
+                {
+                    json.Remove("skeleton");
+                    skinChanged = true;
+                }
+
+                string originalName = ReadString(json["name"]);
+                if (originalName != null)
+                {
+                    if (skin.Name == null)
+                    {
+                        json.Remove("name");
+                        skinChanged = true;
+                    }
+                    else if (skin.Name != originalName)
+                    {
+                        json["name"] = skin.Name;
+                        skinChanged = true;
+                    }
+                }
+                else if (added && !string.IsNullOrEmpty(skin.Name))
+                {
+                    json["name"] = skin.Name;
+                    skinChanged = true;
+                }
+
+                bool bindMatricesChanged = added || skin.InverseBindMatricesDirty ||
+                                           (sourceJoints != null && !sameJointNodes);
+                if (bindMatricesChanged)
+                {
+                    if (skin.InverseBindMatrices != null && skin.InverseBindMatrices.Count > 0)
+                    {
+                        int accessor = ctx.AddAccessor(BindMatrixBytes(skin.InverseBindMatrices), "MAT4", 5126,
+                            skin.InverseBindMatrices.Count, null);
+                        json["inverseBindMatrices"] = accessor;
+                    }
+                    else
+                    {
+                        json.Remove("inverseBindMatrices");
+                    }
+                    skinChanged = true;
+                }
+
+                if (skinChanged)
+                {
+                    changed = true;
+                    ctx.JsonChanged = true;
+                }
+                rebuilt.Add(json);
+            }
+
+            if (sourceSkins == null || sourceSkins.Count != rebuilt.Count)
+                changed = true;
+            else
+            {
+                for (int i = 0; i < Model.Skins.Count; i++)
+                    if (Model.Skins[i].SourceSkinIndex != i) { changed = true; break; }
+            }
+
+            if (changed)
+            {
+                ctx.Root["skins"] = rebuilt;
+                ctx.JsonChanged = true;
+            }
+        }
+
+        private static byte[] BindMatrixBytes(IList<Matrix> matrices)
+        {
+            byte[] bytes = new byte[matrices.Count * 64];
+            using (var stream = new MemoryStream(bytes))
+            using (var writer = new BinaryWriter(stream))
+            {
+                foreach (Matrix m in matrices)
+                {
+                    writer.Write(m.M11); writer.Write(m.M12); writer.Write(m.M13); writer.Write(m.M14);
+                    writer.Write(m.M21); writer.Write(m.M22); writer.Write(m.M23); writer.Write(m.M24);
+                    writer.Write(m.M31); writer.Write(m.M32); writer.Write(m.M33); writer.Write(m.M34);
+                    writer.Write(m.M41); writer.Write(m.M42); writer.Write(m.M43); writer.Write(m.M44);
+                }
+            }
+            return bytes;
         }
 
         // ---- buffers and GLB container -----------------------------------------------------

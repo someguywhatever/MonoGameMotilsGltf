@@ -37,6 +37,8 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Document_RemoveMesh_RejectsWhenUsed", RemoveMeshRules);
             Harness.Run("Document_AddMaterialAndTexture_AssignsImage", AddMaterialAndTextureAssignsImage);
             Harness.Run("Document_RemoveMaterialAndTexture_RejectsUsedAndRenumbers", RemoveMaterialAndTextureRules);
+            Harness.Run("Document_RemoveImage_RejectsUsedShiftsAndSaves", RemoveImageRulesAndSaveReload);
+            Harness.Run("Document_SkinEditing_CreatesEditsAssignsAndSaves", SkinEditingCreatesEditsAssignsAndSaves);
             Harness.Run("Document_Validation_DetectsBrokenLinks", ValidationDetectsBroken);
             Harness.Run("Document_RemoveNode_RemapsAnimationChannels", RemoveNodeRemapsAnimations);
 
@@ -748,6 +750,180 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.Equal(keepMaterial.MaterialIndex, entry.MaterialIndex, "reloaded primitive uses shifted material index");
             Assert.Equal("KeepMe", entry.MaterialName, "reloaded primitive uses shifted material name");
             ReloadAndCheck(doc, saved, "removed material and texture");
+        }
+
+        private static void RemoveImageRulesAndSaveReload()
+        {
+            GltfDocument doc = GltfDocument.Load(PathOf(Showcase));
+            byte[] png = OnePixelPng();
+            int originalImages = doc.Model.Images.Count;
+            int originalTextures = doc.Model.Textures.Count;
+            Assert.True(doc.Model.Images.Count > 1, "fixture needs at least two images");
+            byte[] originalImage1 = (byte[])doc.Model.Images[1].Bytes.Clone();
+
+            int first = doc.AddImage(png, "image/png", "KeepImageA");
+            int middle = doc.AddImage(png, "image/png", "DropImageB");
+            int last = doc.AddImage(png, "image/png", "KeepImageC");
+            int textureKeep = doc.AddTexture(first, "KeepTextureA");
+            int textureLast = doc.AddTexture(last, "KeepTextureC");
+
+            bool threw = false;
+            try { doc.RemoveImage(first); } catch (InvalidOperationException) { threw = true; }
+            Assert.True(threw, "RemoveImage rejects an image used by a texture");
+
+            threw = false;
+            try { doc.RemoveImage(9999); } catch (ArgumentOutOfRangeException) { threw = true; }
+            Assert.True(threw, "RemoveImage rejects an unknown image index");
+
+            doc.RemoveImage(middle);
+            Assert.Equal(originalImages + 2, doc.Model.Images.Count, "image count after removal");
+            Assert.Equal("KeepImageA", doc.Model.Images[first].Name, "earlier image stays in place");
+            Assert.Equal(last - 1, doc.Model.Images[last - 1].ImageIndex, "later image index shifts down");
+            Assert.Equal("KeepImageC", doc.Model.Images[last - 1].Name, "later image moves down one slot");
+            Assert.Equal(first, doc.Model.Textures[textureKeep].Source, "earlier texture source stays");
+            Assert.Equal(last - 1, doc.Model.Textures[textureLast].Source, "texture source shifts down");
+            AssertValid(doc, "after removing unused image");
+
+            // Edit an original image, so the save rebuilds the list and leaves the old image
+            // bytes unreferenced in the non-compact BIN.
+            doc.SetImageData(0, png, "image/png");
+
+            byte[] saved = doc.ToGlbBytes();
+            GltfModel reloaded = new GltfLoader().LoadGlb(saved, "removed-image");
+            Assert.Equal(originalImages + 2, reloaded.Images.Count, "reloaded image count after removal");
+            Assert.True(reloaded.Images.All(i => i.Name != "DropImageB"), "removed image is gone");
+            Assert.True(reloaded.Images[0].Bytes.SequenceEqual(png), "edited image bytes reload");
+            Assert.True(reloaded.Images[1].Bytes.SequenceEqual(originalImage1), "untouched image bytes stay");
+            Assert.Equal("KeepImageC", reloaded.Images[last - 1].Name, "kept later image reloads at shifted index");
+            Assert.True(reloaded.Images[last - 1].Bytes.SequenceEqual(png), "shifted image bytes reload");
+            Assert.Equal(originalTextures + 2, reloaded.Textures.Count, "reloaded texture count");
+            Assert.Equal("KeepTextureA", reloaded.Textures[textureKeep].Name, "kept earlier texture reloads");
+            Assert.Equal(first, reloaded.Textures[textureKeep].Source, "earlier texture source reloads");
+            Assert.Equal("KeepTextureC", reloaded.Textures[textureLast].Name, "kept later texture reloads");
+            Assert.Equal(last - 1, reloaded.Textures[textureLast].Source, "shifted texture source reloads");
+            ReloadAndCheck(doc, saved, "removed image");
+
+            byte[] compact = doc.ToGlbBytes(compact: true);
+            GltfModel compactReload = new GltfLoader().LoadGlb(compact, "removed-image-compact");
+            Assert.Equal(originalImages + 2, compactReload.Images.Count, "compact save keeps the kept images");
+            Assert.True(compactReload.Images.All(i => i.Name != "DropImageB"), "compact save drops the removed image");
+            Assert.True(compactReload.Images[last - 1].Bytes.SequenceEqual(png), "compact save keeps shifted image bytes");
+            Assert.Equal(last - 1, compactReload.Textures[textureLast].Source, "compact save keeps shifted texture source");
+            Assert.True(compact.Length < saved.Length, $"compact save drops unreferenced image bytes ({compact.Length} < {saved.Length})");
+        }
+
+        private static void SkinEditingCreatesEditsAssignsAndSaves()
+        {
+            string rig = "MonoGame.Motils.Gltf.ModelLab/Models/RigSkinTest.glb";
+            GltfDocument doc = GltfDocument.Load(Path.Combine(_root, rig));
+            Assert.Equal(1, doc.Model.Skins.Count, "fixture has one skin");
+            GltfSkin first = doc.Model.Skins[0];
+            Assert.Equal("RigSkin", first.Name, "fixture skin name");
+            Assert.Equal(2, first.JointIndices.Count, "fixture skin has two joints");
+
+            GltfDocumentNode rootJoint = doc.Nodes.First(n => n.Name == "JointRoot");
+            GltfDocumentNode tipJoint = doc.Nodes.First(n => n.Name == "TipJoint");
+            GltfDocumentNode meshNode = doc.Nodes.First(n => n.Name == "RigMesh");
+            Assert.Equal(0, meshNode.Node.SkinIndex ?? -1, "fixture mesh node uses skin 0");
+            int meshId = meshNode.Mesh.Id;
+            Matrix4x4 originalRootBind = first.InverseBindMatrices[0];
+            Matrix4x4 originalTipBind = first.InverseBindMatrices[1];
+
+            // Add a third joint to the existing skin. Old matrices stay with their joints.
+            GltfDocumentNode extraJoint = doc.AddNode("ExtraJoint", tipJoint.Id);
+            doc.SetSkinJoints(0, new[] { rootJoint.Id, tipJoint.Id, extraJoint.Id });
+            Assert.Equal(3, first.JointIndices.Count, "skin joint count after edit");
+            Assert.Equal(extraJoint.Node.Index, first.JointIndices[2], "added joint stores its node index");
+            Assert.True(extraJoint.Node.IsJoint, "added joint node is marked as a joint");
+            Assert.True(MatricesNear(originalRootBind, first.InverseBindMatrices[0], 1e-5f),
+                "kept joint 0 keeps its bind matrix");
+            Assert.True(MatricesNear(originalTipBind, first.InverseBindMatrices[1], 1e-5f),
+                "kept joint 1 keeps its bind matrix");
+            Assert.True(MatricesNear(Matrix4x4.Identity, first.InverseBindMatrices[2], 1e-5f),
+                "new joint gets an identity bind matrix");
+
+            Matrix4x4 newTipBind = Matrix4x4.CreateTranslation(0f, -2f, 0f);
+            Matrix4x4 newJointBind = Matrix4x4.CreateScale(0.5f);
+            doc.SetSkinInverseBindMatrices(0,
+                new[] { first.InverseBindMatrices[0], newTipBind, newJointBind });
+            Assert.True(MatricesNear(newTipBind, first.InverseBindMatrices[1], 1e-5f),
+                "edited bind matrix is stored");
+            doc.SetSkinSkeleton(0, tipJoint.Id);
+            Assert.Equal(tipJoint.Node.Index, first.SkeletonRootIndex ?? -1, "skeleton root edit");
+
+            // Create a second skin and assign it to a new node that shares the mesh.
+            GltfDocumentNode newJoint = doc.AddNode("NewJoint", rootJoint.Id);
+            int second = doc.AddSkin("SecondSkin", new[] { newJoint.Id });
+            Assert.Equal(1, second, "new skin is appended");
+            GltfSkin addedSkin = doc.Model.Skins[second];
+            Assert.Equal(1, addedSkin.JointIndices.Count, "new skin joint count");
+            Assert.Equal(newJoint.Node.Index, addedSkin.JointIndices[0], "new skin stores joint node index");
+            Assert.True(MatricesNear(Matrix4x4.Identity, addedSkin.InverseBindMatrices[0], 1e-5f),
+                "missing bind matrices default to identity");
+            Assert.True(newJoint.Node.IsJoint, "new skin joint is marked as a joint");
+
+            GltfDocumentNode secondMeshNode = doc.AddNode("SecondSkinNode");
+            doc.AttachMesh(secondMeshNode.Id, meshId);
+            doc.AssignSkin(secondMeshNode.Id, second);
+            Assert.Equal(second, secondMeshNode.Node.SkinIndex ?? -1, "AssignSkin sets the node skin");
+            Assert.True(doc.Model.Meshes.Any(m => m.DocumentNodeId == secondMeshNode.Id && m.SkinIndex == second),
+                "runtime mesh view sees the new skin link");
+
+            bool threw = false;
+            try { doc.SetSkinJoints(0, new[] { rootJoint.Id, rootJoint.Id }); } catch (ArgumentException) { threw = true; }
+            Assert.True(threw, "duplicate joint nodes are rejected");
+
+            threw = false;
+            try { doc.RemoveSkin(second); } catch (InvalidOperationException) { threw = true; }
+            Assert.True(threw, "RemoveSkin rejects a skin used by a node");
+
+            int temp = doc.AddSkin("TempSkin", new[] { newJoint.Id });
+            doc.RemoveSkin(temp);
+            Assert.Equal(2, doc.Model.Skins.Count, "unused skin is removed");
+
+            AssertValid(doc, "before skin save");
+            byte[] saved = doc.ToGlbBytes();
+            GltfDocument reloaded = GltfDocument.LoadGlb(saved, "skins");
+            AssertValid(reloaded, "after skin reload");
+            Assert.Equal(2, reloaded.Model.Skins.Count, "reloaded skin count");
+            Assert.Equal(2, reloaded.Model.Animations.Count, "clips survive the skin save");
+
+            GltfSkin reloadedFirst = reloaded.Model.Skins[0];
+            GltfSkin reloadedSecond = reloaded.Model.Skins[1];
+            GltfDocumentNode rRoot = reloaded.Nodes.First(n => n.Name == "JointRoot");
+            GltfDocumentNode rTip = reloaded.Nodes.First(n => n.Name == "TipJoint");
+            GltfDocumentNode rExtra = reloaded.Nodes.First(n => n.Name == "ExtraJoint");
+            GltfDocumentNode rNew = reloaded.Nodes.First(n => n.Name == "NewJoint");
+            GltfDocumentNode rMeshNode = reloaded.Nodes.First(n => n.Name == "RigMesh");
+            GltfDocumentNode rSecondMeshNode = reloaded.Nodes.First(n => n.Name == "SecondSkinNode");
+
+            Assert.Equal("RigSkin", reloadedFirst.Name, "edited skin name reloads");
+            Assert.Equal(3, reloadedFirst.JointIndices.Count, "edited joint count reloads");
+            Assert.Equal(rRoot.Node.Index, reloadedFirst.JointIndices[0], "joint 0 reloads");
+            Assert.Equal(rTip.Node.Index, reloadedFirst.JointIndices[1], "joint 1 reloads");
+            Assert.Equal(rExtra.Node.Index, reloadedFirst.JointIndices[2], "added joint reloads");
+            Assert.Equal(rTip.Node.Index, reloadedFirst.SkeletonRootIndex ?? -1, "skeleton root reloads");
+            Assert.True(MatricesNear(originalRootBind, reloadedFirst.InverseBindMatrices[0], 1e-5f),
+                "bind matrix 0 reloads");
+            Assert.True(MatricesNear(newTipBind, reloadedFirst.InverseBindMatrices[1], 1e-5f),
+                "edited bind matrix reloads");
+            Assert.True(MatricesNear(newJointBind, reloadedFirst.InverseBindMatrices[2], 1e-5f),
+                "added joint bind matrix reloads");
+            Assert.True(rRoot.Node.IsJoint && rTip.Node.IsJoint && rExtra.Node.IsJoint,
+                "joint flags reload");
+
+            Assert.Equal("SecondSkin", reloadedSecond.Name, "new skin name reloads");
+            Assert.Equal(1, reloadedSecond.JointIndices.Count, "new skin joint count reloads");
+            Assert.Equal(rNew.Node.Index, reloadedSecond.JointIndices[0], "new skin joint index reloads");
+            Assert.True(MatricesNear(Matrix4x4.Identity, reloadedSecond.InverseBindMatrices[0], 1e-5f),
+                "new skin identity bind matrix reloads");
+            Assert.True(rNew.Node.IsJoint, "new skin joint flag reloads");
+
+            Assert.Equal(0, rMeshNode.Node.SkinIndex ?? -1, "original mesh node keeps skin 0");
+            Assert.Equal(1, rSecondMeshNode.Node.SkinIndex ?? -1, "new mesh node keeps skin 1");
+            Assert.True(reloaded.Model.Meshes.Any(m => m.SourceNodeIndex == rSecondMeshNode.Node.Index && m.SkinIndex == 1),
+                "runtime mesh view keeps the assigned skin after reload");
+            ReloadAndCheck(doc, saved, "skin edits");
         }
 
         private static void SaveMaterialTextureReferences()

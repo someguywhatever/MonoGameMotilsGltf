@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
 namespace MonoGame.Motils.Gltf.Runtime
@@ -65,6 +66,8 @@ namespace MonoGame.Motils.Gltf.Runtime
 
                 string line = $"Mesh[{i}] '{mesh.Name ?? "(unnamed)"}' vertices={vertices} triangles={triangles} " +
                               $"instances={instances} technique={mesh.TechniqueName ?? "-"}";
+                if (mesh.DocumentMeshId >= 0)
+                    line += $" docMesh={mesh.DocumentMeshId} docPrimitive={mesh.DocumentPrimitiveId}";
                 if (mesh.IsSkinned) line += $" skinned bones={mesh.Bones?.Count ?? 0}";
                 if (mesh.HasMorphTargets)
                     line += $" morphs={mesh.MorphTargets.Count} weights=[{MorphWeights(mesh)}]";
@@ -145,7 +148,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                     ? model.Animations[current]?.Name ?? "(unnamed)"
                     : "(none)";
                 lines.Add($"Current clip[{current}] '{currentName}' time={Number(model.AnimationTime)}s " +
-                          $"playing={model.IsAnimationPlaying}");
+                          $"playing={model.IsAnimationPlaying} loop={model.LoopAnimation}");
 
                 for (int i = 0; i < model.Animations.Count; i++)
                 {
@@ -179,6 +182,33 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             return lines;
         }
+
+        // One line with whole-model bounds: min, max, size and center in model space.
+        // Empty models report that there are no bounds.
+        public static List<string> Bounds(RuntimeModel model)
+        {
+            var lines = new List<string>();
+            if (model == null) return lines;
+
+            ModelBounds.Result bounds = ModelBounds.Compute(model);
+            if (bounds.GeometryCount == 0)
+            {
+                lines.Add("Bounds (empty)");
+                return lines;
+            }
+
+            Vector3 min = bounds.Box.Min;
+            Vector3 max = bounds.Box.Max;
+            Vector3 size = max - min;
+            Vector3 center = (min + max) * 0.5f;
+            lines.Add($"Bounds min={Vec3(min)} max={Vec3(max)} size={Vec3(size)} center={Vec3(center)}");
+            return lines;
+        }
+
+        private static string Vec3(Vector3 value) =>
+            $"({Number3(value.X)},{Number3(value.Y)},{Number3(value.Z)})";
+
+        private static string Number3(float value) => value.ToString("F3", CultureInfo.InvariantCulture);
 
         private static string TextureLabel(Texture2D texture)
         {

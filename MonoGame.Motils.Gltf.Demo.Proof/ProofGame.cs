@@ -31,6 +31,7 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
     //  15. advanced materials keep their shader output after node edit, save and reload
     //  16. live window input with a fake mouse and keyboard: orbit drag, free camera keys,
     //      perspective/orthographic switching and mouse picking
+    //  17. playback loop and non-loop regression, structural reload and resource ownership
     // Usage: MonoGame.Motils.Gltf.Demo.Proof [--out <folder>] [--model <glb path>] [--rig-model <glb path>]
     public sealed class ProofGame : Game
     {
@@ -104,6 +105,8 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
         private Color[] _pixelsInputFreeBefore;
         private Color[] _pixelsInputPerspective;
         private bool _inputProjectionKeyDown;
+        private GltfActor _phase3Actor;
+        private Color[] _phase3Baseline;
 
         public bool Failed => _failures > 0;
 
@@ -411,6 +414,10 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
                     break;
                 case 39:
                     ProofInputMousePick();
+                    _stage = 40;
+                    break;
+                case 40:
+                    ProofPhase3PlaybackAndReload();
                     FinishProof();
                     break;
                 default:
@@ -2012,6 +2019,109 @@ namespace MonoGame.Motils.Gltf.Demo.Proof
                     "removing the live input actor releases its pooled resources");
             }
             _inputCamera = null;
+        }
+
+        private void ProofPhase3PlaybackAndReload()
+        {
+            WriteLog("[proof] step 28: playback loop and reload regression");
+            if (!File.Exists(_rigModelPath))
+                throw new FileNotFoundException("Skinned fixture not found: " + _rigModelPath, _rigModelPath);
+
+            GltfDocument doc = GltfDocument.Load(_rigModelPath);
+            RuntimeModel model = _loader.Load(doc);
+            GltfResourcePool pool = _loader.Pool;
+            WriteLog($"[proof] regression load: textures={pool.TextureCount} geometry={pool.GeometryCount}");
+            Check(pool.TextureCount > 0 && pool.GeometryCount > 0,
+                "regression rig loaded pooled textures and geometry");
+
+            _phase3Actor = new GltfActor(model, _runtime)
+                .Rotation(0.42f, 0f, 0f).Position(0f, -1.1f, 0f);
+            _actors.Add(_phase3Actor);
+            int clipIndex = model.Animations.Count > 1 ? 1 : 0;
+            _phase3Actor.SelectAnimation(clipIndex);
+            _phase3Actor.Animate(false);
+            _phase3Baseline = RenderScene(overlay: false, "34_regression_rest.png");
+            Check(_phase3Baseline != null && _phase3Baseline.Length == _viewport.Width * _viewport.Height,
+                $"regression baseline snapshot captured ({_phase3Baseline?.Length ?? 0} pixels)");
+
+            RuntimeAnimation clip = model.Animations[model.CurrentAnimationIndex];
+            float duration = clip.Duration;
+            WriteLog($"[proof] regression clip '{clip.Name}' duration={duration:F3}");
+            Check(duration > 0f, $"regression clip '{clip.Name}' has a positive duration");
+            if (duration <= 0f) return;
+
+            model.LoopAnimation = true;
+            model.PlayAnimation(clipIndex);
+            model.Update(new GameTime(TimeSpan.Zero, TimeSpan.FromSeconds(duration)));
+            WriteLog($"[proof] loop at clip end: time={model.AnimationTime:F3} playing={model.IsAnimationPlaying}");
+            Check(model.IsAnimationPlaying && model.AnimationTime < 1e-3f,
+                "loop playback wraps to the clip start and keeps playing");
+            Color[] loopStart = RenderScene(overlay: false, "35_regression_loop_start.png");
+            int loopStartDiff = CountDifferentPixels(_phase3Baseline, loopStart);
+            WriteLog($"[proof] loop start pixel difference={loopStartDiff}");
+            Check(loopStartDiff == 0, "loop start frame matches the rest frame");
+
+            model.Update(new GameTime(TimeSpan.Zero, TimeSpan.FromSeconds(duration * 0.5f)));
+            Color[] loopMid = RenderScene(overlay: false, "36_regression_loop_mid.png");
+            int loopDiff = CountDifferentPixels(_phase3Baseline, loopMid);
+            WriteLog($"[proof] loop midpoint pixel difference={loopDiff}");
+            Check(loopDiff > 100, $"loop midpoint changed {loopDiff} pixels on the GPU target");
+
+            model.LoopAnimation = false;
+            model.PlayAnimation(clipIndex);
+            model.Update(new GameTime(TimeSpan.Zero, TimeSpan.FromSeconds(duration * 2f)));
+            WriteLog($"[proof] non-loop past end: time={model.AnimationTime:F3} playing={model.IsAnimationPlaying}");
+            Check(!model.IsAnimationPlaying && MathF.Abs(model.AnimationTime - duration) < 1e-3f,
+                "non-loop playback stops at the clip end");
+            Color[] endFrame = RenderScene(overlay: false, "37_regression_nonloop_end.png");
+            int endDiff = CountDifferentPixels(_phase3Baseline, endFrame);
+            WriteLog($"[proof] non-loop end pixel difference={endDiff}");
+            // The Lift clip returns to the rest pose at t = 1, so the clamped end frame
+            // must match the rest frame exactly.
+            Check(endDiff == 0, $"non-loop end pose matches the clip end pose ({endDiff} pixels differ)");
+
+            model.ResumeAnimation();
+            Check(model.IsAnimationPlaying && model.AnimationTime < 1e-4f,
+                "resume after the clip end restarts at 0");
+
+            // A structural edit needs a reload. Release the old actor and check that the
+            // pool returns to zero before and after the reloaded actor comes back.
+            model.SelectAnimation(clipIndex);
+            model.SeekAnimation(0f);
+            doc.AddNode("ProofRegressionNode");
+            RuntimeDocumentSyncResult sync = model.CheckDocumentSync(doc);
+            WriteLog($"[proof] regression structural edit needsReload={sync.NeedsReload} " +
+                     $"reasons={string.Join(" | ", sync.ReloadReasons)}");
+            Check(sync.NeedsReload, "a structural document edit requires a reload");
+
+            _phase3Actor.Dispose();
+            _actors.Remove(_phase3Actor);
+            _phase3Actor = null;
+            WriteLog($"[proof] after regression release: textures={pool.TextureCount} geometry={pool.GeometryCount}");
+            Check(pool.TextureCount == 0 && pool.GeometryCount == 0,
+                "releasing the regression actor returns all pooled resources");
+
+            RuntimeModel reloadedModel = _loader.Load(doc);
+            GltfActor reloadedActor = new GltfActor(reloadedModel, _runtime)
+                .Rotation(0.42f, 0f, 0f).Position(0f, -1.1f, 0f);
+            reloadedActor.SelectAnimation(clipIndex);
+            reloadedActor.Animate(false);
+            _phase3Actor = reloadedActor;
+            _actors.Add(reloadedActor);
+            Color[] reloadedFrame = RenderScene(overlay: false, "38_regression_reload.png");
+            int reloadedDiff = CountDifferentPixels(_phase3Baseline, reloadedFrame);
+            WriteLog($"[proof] reloaded regression frame pixel difference={reloadedDiff} nodes={reloadedModel.Nodes.Count}");
+            Check(reloadedModel.Nodes.Count == doc.Nodes.Count &&
+                  reloadedModel.Nodes.Any(n => n.Name == "ProofRegressionNode"),
+                "reloaded model includes the added node");
+            Check(reloadedDiff == 0, "reloaded rest frame matches the earlier rest frame");
+
+            _phase3Actor.Dispose();
+            _actors.Remove(_phase3Actor);
+            _phase3Actor = null;
+            WriteLog($"[proof] after regression reload release: textures={pool.TextureCount} geometry={pool.GeometryCount}");
+            Check(pool.TextureCount == 0 && pool.GeometryCount == 0,
+                "releasing the reloaded regression actor returns all pooled resources");
         }
 
         private static void ApplyFakeFreeCameraKeys(GltfFreeCamera camera, KeyboardState keyboard, float deltaSeconds)

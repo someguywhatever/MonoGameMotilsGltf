@@ -415,10 +415,16 @@ namespace MonoGame.Motils.Gltf.Runtime
             int rows = ((joints + BonePaletteWidth - 1) / BonePaletteWidth) * 4;
             int texels = rows * BonePaletteWidth;
 
-            if (BonePaletteTexture == null || BonePaletteTexture.Width != BonePaletteWidth ||
-                BonePaletteTexture.Height != rows)
+            if (BonePaletteTexture == null || BonePaletteTexture.IsDisposed ||
+                BonePaletteTexture.Width != BonePaletteWidth || BonePaletteTexture.Height != rows)
             {
-                BonePaletteTexture?.Dispose();
+                if (BonePaletteTexture != null)
+                {
+                    // The old texture leaves the owned list with the swap, so releasing the
+                    // mesh later cannot count it twice.
+                    OwnedTextures.Remove(BonePaletteTexture);
+                    if (!BonePaletteTexture.IsDisposed) BonePaletteTexture.Dispose();
+                }
                 BonePaletteTexture = new Texture2D(device, BonePaletteWidth, rows, false, SurfaceFormat.Vector4);
                 OwnedTextures.Add(BonePaletteTexture);
                 _bonePaletteData = null;

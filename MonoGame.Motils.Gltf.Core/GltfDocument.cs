@@ -392,6 +392,17 @@ namespace MonoGame.Motils.Gltf.Core
             for (int i = 0; i < model.Animations.Count; i++)
                 model.Animations[i].SourceAnimationIndex = i < sourceAnimations ? i : -1;
 
+            // Remember where each loaded image came from, so an untouched image keeps its
+            // original JSON on save.
+            for (int i = 0; i < model.Images.Count; i++)
+                model.Images[i].SourceImageIndex = model.Images[i].ImageIndex;
+
+            // Remember where each loaded skin came from, so an untouched skin keeps its
+            // original JSON on save.
+            int sourceSkins = rootJson?["skins"] is JsonArray skinArray ? skinArray.Count : 0;
+            for (int i = 0; i < model.Skins.Count; i++)
+                model.Skins[i].SourceSkinIndex = i < sourceSkins ? i : -1;
+
             // Assign persistent editor identities before the document is used.
             document.LoadEditorIdentity();
 
@@ -730,6 +741,49 @@ namespace MonoGame.Motils.Gltf.Core
             _imageBytes[index] = copy;
             _imageMime[index] = mimeType;
             return index;
+        }
+
+        // Removes an unused image. Later images move down one index, and textures that
+        // name later images are renumbered. A used image is rejected.
+        public void RemoveImage(int imageIndex)
+        {
+            int position = Model.Images.FindIndex(i => i.ImageIndex == imageIndex);
+            if (position < 0)
+                throw new ArgumentOutOfRangeException(nameof(imageIndex), $"No image with index {imageIndex}.");
+
+            int uses = Model.Textures.Count(t => t.Source == imageIndex);
+            if (uses > 0)
+                throw new InvalidOperationException(
+                    $"Image {imageIndex} is used by {uses} texture(s). Remove those textures first.");
+
+            Model.Images.RemoveAt(position);
+            _identityChanged = true;
+            foreach (GltfImage image in Model.Images)
+                if (image.ImageIndex > imageIndex) image.ImageIndex--;
+
+            foreach (GltfTexture texture in Model.Textures)
+                if (texture.Source.HasValue && texture.Source.Value > imageIndex)
+                    texture.Source = texture.Source.Value - 1;
+
+            var bytes = new Dictionary<int, byte[]>();
+            var mimes = new Dictionary<int, string>();
+            foreach (KeyValuePair<int, byte[]> pair in _imageBytes)
+            {
+                if (pair.Key < imageIndex)
+                {
+                    bytes[pair.Key] = pair.Value;
+                    mimes[pair.Key] = _imageMime[pair.Key];
+                }
+                else if (pair.Key > imageIndex)
+                {
+                    bytes[pair.Key - 1] = pair.Value;
+                    mimes[pair.Key - 1] = _imageMime[pair.Key];
+                }
+            }
+            _imageBytes.Clear();
+            _imageMime.Clear();
+            foreach (KeyValuePair<int, byte[]> pair in bytes) _imageBytes[pair.Key] = pair.Value;
+            foreach (KeyValuePair<int, string> pair in mimes) _imageMime[pair.Key] = pair.Value;
         }
 
         private static void ValidateImage(int imageIndex, byte[] bytes, string mimeType)

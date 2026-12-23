@@ -325,6 +325,9 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         public void ReleaseGpuResources()
         {
+            // Updates queued before release must not create GPU objects after the model
+            // has handed its resources back.
+            _pendingUpdates.Clear();
             ReleaseGeometryBuffers();
             ReleaseTextures();
         }
@@ -514,6 +517,10 @@ namespace MonoGame.Motils.Gltf.Runtime
         public bool IsAnimationPlaying => _animationPlaying;
         public float AnimationTime => _animationTime;
 
+        // True (default) makes playback wrap at the clip end. False stops playback at
+        // the clip end and keeps the last frame.
+        public bool LoopAnimation { get; set; } = true;
+
         public int CurrentAnimationIndex =>
             _animations.Count == 0 ? -1 : Math.Clamp(_currentAnimation, 0, _animations.Count - 1);
 
@@ -526,8 +533,9 @@ namespace MonoGame.Motils.Gltf.Runtime
         {
             if (_animations.Count == 0) return;
 
-            _animationTime = MathF.Max(0f, time);
-            UpdateAnimationCore(_animations[CurrentAnimationIndex]);
+            RuntimeAnimation animation = _animations[CurrentAnimationIndex];
+            _animationTime = FitAnimationTime(animation, time);
+            UpdateAnimationCore(animation);
         }
 
         // Selects a clip and shows its first frame without changing the play state.
@@ -556,17 +564,60 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         public void ResumeAnimation()
         {
-            if (_animations.Count > 0) _animationPlaying = true;
+            if (_animations.Count == 0) return;
+
+            RuntimeAnimation animation = _animations[CurrentAnimationIndex];
+            if (!LoopAnimation)
+            {
+                float duration = animation?.Duration ?? 0f;
+                // A finished non-loop clip starts again from the beginning.
+                if (duration <= 0f || _animationTime >= duration) _animationTime = 0f;
+            }
+
+            _animationPlaying = true;
         }
 
         public void Update(GameTime gameTime)
         {
             float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
 
-            if (_animationPlaying) _animationTime += dt * _animationSpeed;
+            if (!_animationPlaying || _animations.Count == 0) return;
 
-            if (_animationPlaying && _animations.Count > 0)
-                UpdateAnimationCore(_animations[_currentAnimation]);
+            RuntimeAnimation animation = _animations[CurrentAnimationIndex];
+            float duration = animation?.Duration ?? 0f;
+            _animationTime += dt * _animationSpeed;
+
+            if (LoopAnimation)
+            {
+                _animationTime = FitAnimationTime(animation, _animationTime);
+            }
+            else if (_animationTime >= duration)
+            {
+                _animationTime = duration;
+                _animationPlaying = false;
+            }
+            else if (_animationTime < 0f)
+            {
+                _animationTime = 0f;
+            }
+
+            UpdateAnimationCore(animation);
+        }
+
+        // Runtime animation time stays in [0, duration): looping wraps it, non-looping
+        // clamps it to the clip end.
+        private float FitAnimationTime(RuntimeAnimation animation, float time)
+        {
+            float duration = animation?.Duration ?? 0f;
+            if (duration <= 0f) return 0f;
+
+            if (LoopAnimation)
+            {
+                float wrapped = time % duration;
+                return wrapped < 0f ? wrapped + duration : wrapped;
+            }
+
+            return Math.Clamp(time, 0f, duration);
         }
 
         private void UpdateAnimationCore(RuntimeAnimation animation)
@@ -574,7 +625,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (animation?.Source == null) return;
 
             RestoreRestPose();
-            ApplySampledPose(animation.Source.Sample(_animationTime, true));
+            ApplySampledPose(animation.Source.Sample(_animationTime, LoopAnimation));
             UpdateWorldTransforms();
         }
 

@@ -187,13 +187,136 @@ Known limits of the geometry foundation:
 - Split and merge do not edit node instances, morph weights or skin data; they change
   the shared mesh.
 - Compaction supports one GLB buffer without sparse accessors, Draco or meshopt.
-- `RemoveImage`, document light editing and `.gltf` save are still pending.
+- Document light editing and `.gltf` save are still pending.
+
+## Runtime refinement result (Phase 3 of the workshop plan)
+
+Playback controls and loop behavior:
+
+- `RuntimeModel.LoopAnimation` (default true) controls the clip end. Looping wraps the
+  runtime time into the clip and keeps playing, also after large frame steps.
+  Non-looping stops playback at the clip end, clamps time to the duration and keeps
+  the last pose.
+- `SeekAnimation` follows the same rule: loop wraps the time, non-loop clamps it to
+  [0, duration]. `ResumeAnimation` restarts a finished non-loop clip from 0 and keeps
+  the time when paused mid-clip. `StopAnimation` still pauses and keeps the time.
+- `Update` only advances when a clip is playing and at least one clip exists. Clips
+  with zero duration stay at 0. `SelectAnimation`, `PlayAnimation`, `RewindAnimation`
+  and the `GltfActor` playback path keep their existing behavior.
+
+Resource ownership through updates and reloads:
+
+- `RuntimeModel.ReleaseGpuResources` now drops queued updates first, so a release
+  cannot be followed by a queued action that creates GPU buffers or textures.
+- The loader's vertex conversion cache is now a weak table
+  (`ConditionalWeakTable`). Models from one Core model still share converted arrays,
+  and arrays replaced by geometry edits or document reloads can be collected when no
+  runtime mesh uses them.
+- `GLTFLoader.Load(GltfModel)` and `BuildModel` transfer the pooled image uses to the
+  model first and call `ReleaseGpuResources` when a build or buffer upload fails, so
+  a failed load does not leave texture or geometry uses in the pool.
+- `RuntimeMesh.UploadBonePalette` replaces a disposed or resized palette texture and
+  removes the old texture from `OwnedTextures`, so a release never counts it twice.
+- `ApplyPendingUpdates` logs the released geometry buffer count, not the applied
+  update count.
+- Reload rule stays the same: structural edits need a reload. Release the old model
+  or actor, then load the document again. In-place edits keep sibling models and
+  their arrays intact.
+
+Inspection improvements:
+
+- `GltfInspection.BuildSelection(mesh, world, oneCopy, options)` highlights one
+  runtime mesh copy chosen directly (for example from the hierarchy). The pick-hit
+  overload uses it.
+- `GltfInspectionReport.Bounds(model)` returns one line with min, max, size and
+  center in model space, or `Bounds (empty)`.
+- `GltfInspectionReport.Meshes` adds `docMesh` and `docPrimitive` ids when the mesh
+  comes from a document.
+- `GltfInspectionReport.Animation` adds the `loop` state to the current clip line.
+
+Checked by 7 new CPU tests: loop wrap, non-loop stop and resume, playback controls and
+actor path, release drops queued updates, geometry update keeps sibling arrays and
+reload sharing, structural edit reload, inspection selection and reports.
+Tests: 136 passed, 0 failed, 0 known gaps. Full solution build: 0 warnings,
+0 errors.
+
+Rendering regression proof: `ProofGame` has a new final stage (step 28) that loads
+`RigSkinTest.glb`, checks loop wrap, non-loop stop, restart after the end, the pooled
+resource count going back to 0 after release, and a structural reload snapshot
+(`34_regression_rest.png` to `38_regression_reload.png`). Run on an AMD Radeon
+Vega 8: DesktopGL, Vulkan and DX12 all finish with 0 failures and exit code 0. Loop
+midpoint changed 107527 (OpenGL), 106111 (Vulkan) and 106169 (DX12) pixels; the
+loop start, non-loop end (the `Lift` clip returns to rest at t = 1) and reloaded rest
+frames match the rest frame with 0 pixels difference. The pool returns to 0 after
+the release and after the reloaded release on all three backends.
+
+Known limits of the runtime refinement:
+
+- Loop mode is one setting for the whole model, not per clip. Blending between clips
+  and animation events are not part of this phase.
+- A reload still needs the caller to release the old model or actor and load again.
+  There is no one-call `Reload` helper.
+- Pending-update cleanup on release is CPU-tested only. GPU buffer and texture
+  release during live updates and reloads is covered by the GPU proof run.
+- Inspection still uses line layers and text reports; there is no text font pass.
 
 Confirmed: `GltfModel` has `AddLight` (Core model helper); `GltfDocument` has no light
-editing or save path yet. `RemoveImage` and light document editing are not in Phase 1.
+editing or save path yet. Light document editing and `.gltf` save are not supported.
 `Core` geometry helpers still replace vertex arrays on edit so the Runtime vertex
 conversion cache returns fresh arrays; in-place mutation of a shared vertex array can
 return a stale converted array until the array is replaced.
+
+## Document completeness: skins
+
+- `GltfDocument.AddSkin(name, jointNodeIds, inverseBindMatrices, skeletonNodeId)`
+  creates a skin from document node ids and returns its index. Without explicit
+  matrices each joint gets an identity inverse bind matrix. Joint ids must exist and
+  must not repeat; the skeleton node must exist.
+- `SetSkinJoints(skinIndex, jointNodeIds)` replaces the joints. Bind matrices follow
+  the same joint node when it is kept; new joints get an identity matrix.
+  `SetSkinInverseBindMatrices(skinIndex, matrices)` replaces the matrices and requires
+  one matrix per joint with finite values. `SetSkinSkeleton(skinIndex, skeletonNodeId)`
+  sets or clears the skeleton root.
+- `AssignSkin(nodeId, skinIndex)` binds a skin to a node, or clears it with -1.
+  `RemoveSkin(skinIndex)` rejects a skin used by a node or an animation pointer and
+  moves later skin links down one.
+- Joint flags (`GltfNode.IsJoint`) are recomputed from the skin lists after every skin
+  change. Node reorder and non-joint node removal keep skin joint and skeleton
+  indices current.
+- `GltfSkin.SourceSkinIndex` records the source JSON position, or -1 for an added
+  skin. Save rebuilds the `skins` array when skins are added, removed or edited.
+  Untouched skins keep their source JSON and inverse bind accessor. Edited or added
+  skins write their joints, skeleton, name and, when joints or matrices changed, one
+  new MAT4 inverse bind accessor in the BIN chunk. Node index remapping of untouched
+  skin JSON is also done by the skin save.
+- Skins do not have persistent `EditId` entries yet. The supported editing path for
+  bind matrices is `SetSkinInverseBindMatrices`; a direct change to the
+  `InverseBindMatrices` list is not marked dirty. Duplicate and reorder helpers for
+  skins are not added.
+
+Checked by 1 new CPU test on `RigSkinTest.glb`: adding a joint to the existing skin,
+replacing bind matrices, changing the skeleton root, creating a second skin with a
+new joint node, assigning it to a new node that shares the mesh, duplicate joint and
+used-skin rejection, unused skin removal, and save/reload validation of every value,
+joint flag, node skin link, runtime mesh view, clips, and byte-stable resave.
+Tests: 138 passed, 0 failed, 0 known gaps.
+
+## Document completeness: image removal
+
+- `GltfDocument.RemoveImage(imageIndex)` removes an unused image. It rejects an
+  image used by a texture and reports the user count. Later image indices move down
+  one, texture source references to later images shift down, and image identities
+  stay on their images.
+- Save rebuilds the `images` array from the document list when an image is removed,
+  added or edited. Untouched images keep their source JSON and bytes. A default save
+  keeps the old bytes in the BIN; a compact save drops unreferenced image bytes.
+- `GltfImage.SourceImageIndex` records the source JSON position, like materials and
+  textures. Added images keep -1.
+
+Checked by 1 new CPU test: used and unknown image rejection, index and texture source
+shifts, save/reload with edited and added images, untouched bytes, byte-stable
+resave, and compact save dropping old image bytes.
+Tests: 137 passed, 0 failed, 0 known gaps.
 
 ## Phase 7 result
 

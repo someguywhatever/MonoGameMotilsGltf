@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using MonoGame.Motils.Gltf.Core;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -16,9 +17,11 @@ namespace MonoGame.Motils.Gltf.Runtime
         private GltfResourcePool _pool;
 
         // One conversion cache per loader: two models loaded from the same Core model share
-        // runtime vertex arrays, so they also share one pooled GPU buffer pair.
-        private readonly Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]> _vertexCache =
-            new Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]>();
+        // runtime vertex arrays, so they also share one pooled GPU buffer pair. Keys are
+        // weak, so vertex arrays replaced by geometry edits or document reloads can be
+        // collected once no runtime mesh uses them.
+        private readonly ConditionalWeakTable<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]> _vertexCache =
+            new ConditionalWeakTable<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]>();
 
         // Parsed Core models by path, so loading the same file again shares its resources.
         private readonly Dictionary<string, (long Stamp, long Length, GltfModel Model)> _coreCache =
@@ -99,11 +102,18 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             Dictionary<int, Texture2D> imageTextures = LoadAllImages(core);
             RuntimeModel model = BuildModel(core, imageTextures);
-
-            model.Device = _graphicsDevice;
-            model.ReloadImage = (imageIndex, image) => ReloadImage(model, core, imageTextures, imageIndex, image);
-
-            model.EnsureGeometryBuffers(_graphicsDevice);
+            try
+            {
+                model.Device = _graphicsDevice;
+                model.ReloadImage = (imageIndex, image) => ReloadImage(model, core, imageTextures, imageIndex, image);
+                model.EnsureGeometryBuffers(_graphicsDevice);
+            }
+            catch
+            {
+                // A failed load must not leave pooled texture or geometry uses behind.
+                model.ReleaseGpuResources();
+                throw;
+            }
 
             Log.Line($"[runtime] {model.Name}: {model.GeometryBufferCount} geometry buffer(s), " +
                      $"{model.Textures.Count} texture(s), {model.Animations.Count} clip(s)");
@@ -123,48 +133,58 @@ namespace MonoGame.Motils.Gltf.Runtime
                 SourceLightReferencesDropped = core.SourceLightReferencesDropped
             };
 
-            CreateNodes(core, model);
-            CreateSkins(core, model);
-            // The loader's conversion cache is shared by every model it builds, so two models
-            // from one Core model share runtime vertex arrays and pooled GPU buffers.
-            CreateMeshes(core, model, imageTextures, _vertexCache);
-            CreateAnimations(core, model);
-
-            var roots = new List<int>(core.RootNodeIndices ?? new List<int>());
-            if (roots.Count == 0)
-            {
-                foreach (RuntimeNode node in model.Nodes)
-                    if (node.Parent == null) roots.Add(node.Index);
-            }
-            model.SetRootNodes(roots);
-
+            // Transfer the pooled image uses to the model before any other build step, so a
+            // failed build releases every texture use through ReleaseGpuResources.
             foreach (KeyValuePair<int, Texture2D> pair in imageTextures)
                 model.AddTexture(pair.Key, pair.Value);
 
-            model.ApplyMaterialIndex = (mesh, index) =>
+            try
             {
-                if (mesh == null || core.Materials == null ||
-                    index < 0 || index >= core.Materials.Count)
+                CreateNodes(core, model);
+                CreateSkins(core, model);
+                // The loader's conversion cache is shared by every model it builds, so two models
+                // from one Core model share runtime vertex arrays and pooled GPU buffers.
+                CreateMeshes(core, model, imageTextures, _vertexCache);
+                CreateAnimations(core, model);
+
+                var roots = new List<int>(core.RootNodeIndices ?? new List<int>());
+                if (roots.Count == 0)
                 {
-                    return;
+                    foreach (RuntimeNode node in model.Nodes)
+                        if (node.Parent == null) roots.Add(node.Index);
                 }
+                model.SetRootNodes(roots);
 
-                ApplyMaterial(mesh, core, core.Materials[index], imageTextures);
-                mesh.TechniqueName = SelectTechnique(mesh);
-                model.RecomputeRequirements();
-            };
+                model.ApplyMaterialIndex = (mesh, index) =>
+                {
+                    if (mesh == null || core.Materials == null ||
+                        index < 0 || index >= core.Materials.Count)
+                    {
+                        return;
+                    }
 
-            model.ConvertVertices = source => ConvertVertices(source, _vertexCache);
+                    ApplyMaterial(mesh, core, core.Materials[index], imageTextures);
+                    mesh.TechniqueName = SelectTechnique(mesh);
+                    model.RecomputeRequirements();
+                };
 
-            CreateLights(core, model);
-            CreateVariants(core, model);
+                model.ConvertVertices = source => ConvertVertices(source, _vertexCache);
 
-            model.UpdateWorldTransforms();
-            model.CaptureRestPose();
-            model.CaptureBindPose();
-            AnalyzeModelRequirements(core, model);
+                CreateLights(core, model);
+                CreateVariants(core, model);
 
-            return model;
+                model.UpdateWorldTransforms();
+                model.CaptureRestPose();
+                model.CaptureBindPose();
+                AnalyzeModelRequirements(core, model);
+
+                return model;
+            }
+            catch
+            {
+                model.ReleaseGpuResources();
+                throw;
+            }
         }
 
         // ---- images -------------------------------------------------------------------------
@@ -312,7 +332,7 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         private static void CreateMeshes(GltfModel core, RuntimeModel model,
             Dictionary<int, Texture2D> imageTextures,
-            Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]> vertexCache)
+            ConditionalWeakTable<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]> vertexCache)
         {
             if (core.Meshes == null) return;
 
@@ -1552,11 +1572,14 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         private static VertexPositionColorNormalTextureTangentWeights[] ConvertVertices(
             GltfVertex[] source,
-            Dictionary<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]> cache)
+            ConditionalWeakTable<GltfVertex[], VertexPositionColorNormalTextureTangentWeights[]> cache)
         {
             if (source == null) return null;
-            if (cache.TryGetValue(source, out var existing)) return existing;
+            return cache.GetValue(source, ConvertVertexArray);
+        }
 
+        private static VertexPositionColorNormalTextureTangentWeights[] ConvertVertexArray(GltfVertex[] source)
+        {
             var result = new VertexPositionColorNormalTextureTangentWeights[source.Length];
             for (int i = 0; i < source.Length; i++)
             {
@@ -1574,8 +1597,6 @@ namespace MonoGame.Motils.Gltf.Runtime
                     BlendWeights = new Vector4(v.BlendWeights.X, v.BlendWeights.Y, v.BlendWeights.Z, v.BlendWeights.W)
                 };
             }
-
-            cache[source] = result;
             return result;
         }
 

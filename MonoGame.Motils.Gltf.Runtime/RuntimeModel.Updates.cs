@@ -59,8 +59,12 @@ namespace MonoGame.Motils.Gltf.Runtime
                 _applyingUpdates = false;
             }
 
-            if (applied > 0 && PruneGeometryBuffers() > 0)
-                Log.Line($"[runtime] '{_name}' released {applied} update(s) and pruned unused geometry buffers");
+            if (applied > 0)
+            {
+                int released = PruneGeometryBuffers();
+                if (released > 0)
+                    Log.Line($"[runtime] '{_name}' applied {applied} update(s) and released {released} geometry buffer pair(s)");
+            }
             return applied;
         }
 
