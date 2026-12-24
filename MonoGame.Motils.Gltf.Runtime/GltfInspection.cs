@@ -40,6 +40,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         public float JointSize { get; set; } = 0.02f;
         public float NormalLength { get; set; } = 0.1f;
         public float TangentLength { get; set; } = 0.1f;
+        public float SelectionPointSize { get; set; } = 0.08f;
 
         public Color BoundsColor { get; set; } = new Color(255, 200, 0);
         public Color ObjectBoundsColor { get; set; } = new Color(255, 140, 0);
@@ -135,7 +136,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             return mesh.InstanceWorld(nodeWorld, copy);
         }
 
-        private static Vector3 VertexWorld(RuntimeMesh mesh, VertexPositionColorNormalTextureTangentWeights vertex,
+        internal static Vector3 VertexWorld(RuntimeMesh mesh, VertexPositionColorNormalTextureTangentWeights vertex,
             Matrix copyWorld, bool skinned)
         {
             Vector3 local = skinned ? ModelBounds.SkinVertex(mesh, vertex) : vertex.Position;
@@ -466,7 +467,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         }
 
         // Highlight for one selection target: actor or model bounds, one node's meshes,
-        // a mesh copy, or one triangle outline.
+        // a mesh copy, one vertex cross, one edge line, or one triangle outline.
         public static List<GltfDebugLine> BuildSelection(GltfSelectionTarget target,
             GltfInspectionOptions options = null)
         {
@@ -479,6 +480,20 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (target.Mesh != null)
             {
                 int copy = target.InstanceIndex >= 0 ? target.InstanceIndex : -1;
+                if (target.HasVertex)
+                {
+                    AddVertexHighlight(lines, target.Mesh, actorWorld, target.InstanceIndex,
+                        target.VertexIndex, options.SelectionColor, options.SelectionPointSize);
+                    return lines;
+                }
+
+                if (target.HasEdge)
+                {
+                    AddEdgeHighlight(lines, target.Mesh, actorWorld, target.InstanceIndex,
+                        target.EdgeVertexA, target.EdgeVertexB, options.SelectionColor);
+                    return lines;
+                }
+
                 if (target.TriangleIndex >= 0 &&
                     AddTriangleOutline(lines, target.Mesh, actorWorld, target.InstanceIndex,
                         target.TriangleIndex, options.SelectionColor))
@@ -524,6 +539,33 @@ namespace MonoGame.Motils.Gltf.Runtime
             for (int i = 0; i < targets.Count; i++)
                 lines.AddRange(BuildSelection(targets[i], options));
             return lines;
+        }
+
+        private static bool AddVertexHighlight(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world,
+            int copy, int vertexIndex, Color color, float size)
+        {
+            if (mesh?.Vertices == null) return false;
+            if (vertexIndex < 0 || vertexIndex >= mesh.Vertices.Length) return false;
+
+            Matrix copyWorld = MeshCopyWorld(mesh, world, Math.Max(0, copy));
+            Vector3 position = VertexWorld(mesh, mesh.Vertices[vertexIndex], copyWorld, mesh.IsSkinned);
+            AddCross(lines, position, size, color);
+            return true;
+        }
+
+        private static bool AddEdgeHighlight(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world,
+            int copy, int vertexA, int vertexB, Color color)
+        {
+            if (mesh?.Vertices == null) return false;
+            int count = mesh.Vertices.Length;
+            if (vertexA < 0 || vertexA >= count || vertexB < 0 || vertexB >= count) return false;
+
+            Matrix copyWorld = MeshCopyWorld(mesh, world, Math.Max(0, copy));
+            bool skinned = mesh.IsSkinned;
+            Vector3 pa = VertexWorld(mesh, mesh.Vertices[vertexA], copyWorld, skinned);
+            Vector3 pb = VertexWorld(mesh, mesh.Vertices[vertexB], copyWorld, skinned);
+            lines.Add(new GltfDebugLine(pa, pb, color));
+            return true;
         }
 
         private static bool AddTriangleOutline(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world,

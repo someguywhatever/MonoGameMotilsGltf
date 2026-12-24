@@ -522,10 +522,30 @@ Selection helper (`GltfSelection.cs`):
   the last remaining target or null. `Remap` uses EditIds to map targets onto a
   reloaded actor and drops targets that cannot be resolved. Selection state and
   input behavior stay in the application.
+- Element targets: `GltfSelectionTarget.FromVertex`, `FromEdge`, `FromHitVertex`
+  and `FromHitEdge` select one vertex, one edge, or one face triangle of a mesh
+  copy. `GltfPickHit.NearestVertexIndex` reports the nearest corner of a hit
+  triangle. Edge endpoints are stored low to high. `MatchesHit` checks that the
+  vertex or both edge endpoints are on the hit triangle. Remap keeps element
+  indices.
+- Validation: `GltfSelectionTarget.IsValid` checks live model references, mesh
+  copy, vertex, edge (it must exist in a triangle) and triangle indices.
+  `GltfSelection.Prune()` removes invalid targets and moves the active target when
+  needed. Remap drops remapped targets that are not valid.
+- Region selection: `GltfPicker.PickRegion` tests a screen rectangle with a view,
+  projection and viewport, or with the runtime default camera. `GltfRegionMode.Mesh`
+  returns a mesh copy target when its projected vertex bounds overlap the
+  rectangle. `GltfRegionMode.Vertex` returns one vertex target for each vertex
+  inside the rectangle. `GltfRegionOptions` has `IncludeHidden`, `ActorFilter` and
+  `TargetFilter`. Results keep actor, mesh, copy and vertex order. The helper returns
+  targets only; it does not change a selection. `GltfSelection.AddRange` adds a
+  batch of targets and skips duplicates.
 - Highlight helpers: `GltfInspection.BuildSelection(GltfSelectionTarget)` draws
-  actor/model bounds, node meshes, mesh bounds plus wireframe, or a three-edge
-  triangle outline. `BuildSelection(GltfSelection)` combines every target.
-  `GltfDebugOverlay.Add(selection)` and `Add(target)` queue those lines.
+  actor/model bounds, node meshes, mesh bounds plus wireframe, a vertex cross, an
+  edge line, or a three-edge triangle outline. `BuildSelection(GltfSelection)`
+  combines every target. `GltfDebugOverlay.Add(selection)` and `Add(target)` queue
+  those lines. `GltfInspectionOptions.SelectionPointSize` sets the vertex cross
+  size.
 - Core hierarchy queries: `GltfDocument.GetChildren`, `GetAncestors`,
   `GetDescendants`, `GetSubtree` and `GetSiblings`. Unknown ids throw
   `ArgumentException`.
@@ -538,18 +558,25 @@ Pick helpers:
   list, actor, model and placed model. Bounds-only PickAll returns one box hit per
   mesh copy. `GltfTriangleTree` has an internal all-hit traversal for this.
 
-Checked by 7 new CPU tests: pick details on the skinned rig (names, material, bones,
+Checked by 10 new CPU tests: pick details on the skinned rig (names, material, bones,
 EditIds, barycentric sum, UV interpolation, bounds hit), selection state and active
 target rules, pick identity across actor/node/mesh/triangle/copy levels, PickAll
-ordering and hit filtering, remap across a reload and dropping unresolved targets,
-multi-target highlights and triangle outline, and document hierarchy queries.
-Tests: 160 passed, 0 failed, 0 known gaps.
+ordering and hit filtering, vertex/edge/face targets, matching, highlights and
+remap, target validation and pruning including remap after a topology change,
+region marquee selection for meshes and vertices with filters, remap across a
+reload and dropping unresolved targets, multi-target highlights and triangle
+outline, and document hierarchy queries.
+Tests: 163 passed, 0 failed, 0 known gaps.
 
 Limits of the first slice:
 
-- Vertex, edge and face selection, region/marquee selection, lasso, paint, selection
-  locking and property queries are not added. Barycentric and vertex indices give the
-  app the data needed for face picking later.
+- Lasso, paint, selection locks as stored state and property queries are not added.
+  Region selection uses a rectangle only. Mesh region hit tests use projected vertex
+  bounds, not exact projected triangle edges; points behind the camera are skipped.
+- Vertex, edge and triangle targets use mesh element indices. `IsValid` and
+  `Prune` catch targets whose indices no longer exist. Indices that still exist but
+  point at different geometry after a reorder need an app-level check. A vertex
+  region is a flat list of vertex targets; there is no grouped vertex or edge set.
 - Multi-selection highlight lines are CPU-tested only; no GPU proof run has drawn
   them yet. The overlay text pass is still not GPU-checked.
 - `Remap` maps actor and model targets to a new actor; it does not keep app-side

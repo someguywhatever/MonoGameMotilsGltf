@@ -23,6 +23,29 @@ namespace MonoGame.Motils.Gltf.Runtime
         public Func<GltfPickHit, bool> HitFilter { get; set; }
     }
 
+    // What a screen rectangle selects: whole mesh copies, or mesh vertices.
+    public enum GltfRegionMode
+    {
+        Mesh,
+        Vertex
+    }
+
+    // Options for GltfPicker.PickRegion. Defaults select whole mesh copies.
+    public sealed class GltfRegionOptions
+    {
+        // True also tests nodes hidden with KHR_node_visibility.
+        public bool IncludeHidden { get; set; }
+
+        // Optional per-actor filter. Return false to skip an actor.
+        public Func<GltfActor, bool> ActorFilter { get; set; }
+
+        // Optional per-target filter, for example locked meshes. Return false to skip
+        // the target.
+        public Func<GltfSelectionTarget, bool> TargetFilter { get; set; }
+
+        public GltfRegionMode Mode { get; set; } = GltfRegionMode.Mesh;
+    }
+
     // One pick result. It names the actor, model, mesh and node, plus the instance copy
     // and triangle when the hit is exact.
     public sealed class GltfPickHit
@@ -54,6 +77,18 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         public bool IsBoundsHit => TriangleIndex < 0;
         public bool HasTriangle => TriangleIndex >= 0;
+
+        // Corner of the hit triangle with the largest barycentric weight, or -1 for
+        // a bounds hit.
+        public int NearestVertexIndex
+        {
+            get
+            {
+                if (!HasTriangle) return -1;
+                if (Barycentric.X >= Barycentric.Y && Barycentric.X >= Barycentric.Z) return VertexIndexA;
+                return Barycentric.Y >= Barycentric.Z ? VertexIndexB : VertexIndexC;
+            }
+        }
         public RuntimeNode Node => HitNode ?? Mesh?.MeshNode;
         public RuntimeNode HitNode { get; internal set; }
         public string ActorName => Actor?.Name ?? Model?.Name;
@@ -121,6 +156,135 @@ namespace MonoGame.Motils.Gltf.Runtime
         {
             if (runtime == null) throw new ArgumentNullException(nameof(runtime));
             return PickAll(runtime.Actors, ray, options);
+        }
+
+        // Selects targets under a screen rectangle using the runtime's default camera.
+        // It does not change any GltfSelection; the app decides how to apply the list.
+        public static List<GltfSelectionTarget> PickRegion(GltfRuntime runtime, Rectangle screenRect,
+            GltfRegionOptions options = null)
+        {
+            if (runtime == null) throw new ArgumentNullException(nameof(runtime));
+            Viewport viewport = runtime.GraphicsDevice.Viewport;
+            float aspect = viewport.Width / (float)Math.Max(1, viewport.Height);
+            Matrix view = runtime.Camera.GetView();
+            Matrix projection = runtime.Camera.GetProjection(aspect);
+            return PickRegion(runtime.Actors, screenRect, view, projection, viewport, options);
+        }
+
+        // Selects targets under a screen rectangle against a list of actors.
+        public static List<GltfSelectionTarget> PickRegion(IReadOnlyList<GltfActor> actors,
+            Rectangle screenRect, Matrix view, Matrix projection, Viewport viewport,
+            GltfRegionOptions options = null)
+        {
+            if (actors == null) throw new ArgumentNullException(nameof(actors));
+            var results = new List<GltfSelectionTarget>();
+            options ??= new GltfRegionOptions();
+            if (viewport.Width <= 0 || viewport.Height <= 0) return results;
+
+            NormalizeRect(screenRect, out float minX, out float maxX, out float minY, out float maxY);
+            for (int i = 0; i < actors.Count; i++)
+            {
+                GltfActor actor = actors[i];
+                if (actor?.Model == null) continue;
+                if (options.ActorFilter != null && !options.ActorFilter(actor)) continue;
+                CollectRegion(results, actor, actor.Model, actor.World, minX, maxX, minY, maxY,
+                    view, projection, viewport, options);
+            }
+            return results;
+        }
+
+        // Selects targets under a screen rectangle against one actor.
+        public static List<GltfSelectionTarget> PickRegion(GltfActor actor, Rectangle screenRect,
+            Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options = null)
+        {
+            if (actor == null) throw new ArgumentNullException(nameof(actor));
+            var results = new List<GltfSelectionTarget>();
+            if (actor.Model == null) return results;
+            options ??= new GltfRegionOptions();
+            if (viewport.Width <= 0 || viewport.Height <= 0) return results;
+
+            NormalizeRect(screenRect, out float minX, out float maxX, out float minY, out float maxY);
+            CollectRegion(results, actor, actor.Model, actor.World, minX, maxX, minY, maxY,
+                view, projection, viewport, options);
+            return results;
+        }
+
+        private static void NormalizeRect(Rectangle rect, out float minX, out float maxX,
+            out float minY, out float maxY)
+        {
+            float x0 = rect.X;
+            float x1 = rect.X + rect.Width;
+            float y0 = rect.Y;
+            float y1 = rect.Y + rect.Height;
+            minX = Math.Min(x0, x1);
+            maxX = Math.Max(x0, x1);
+            minY = Math.Min(y0, y1);
+            maxY = Math.Max(y0, y1);
+        }
+
+        private static void CollectRegion(List<GltfSelectionTarget> results, GltfActor actor, RuntimeModel model,
+            Matrix actorWorld, float minX, float maxX, float minY, float maxY,
+            Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options)
+        {
+            List<RuntimeMesh> meshes = model.Meshes;
+            for (int meshIndex = 0; meshIndex < meshes.Count; meshIndex++)
+            {
+                RuntimeMesh mesh = meshes[meshIndex];
+                if (mesh?.MeshNode == null || mesh.Vertices == null || mesh.Vertices.Length == 0) continue;
+                if (!options.IncludeHidden && !mesh.MeshNode.IsEffectivelyVisible) continue;
+
+                bool skinned = mesh.IsSkinned;
+                int copies = Math.Max(1, mesh.InstanceCount);
+
+                for (int copy = 0; copy < copies; copy++)
+                {
+                    Matrix copyWorld = GltfInspection.MeshCopyWorld(mesh, actorWorld, copy);
+
+                    if (options.Mode == GltfRegionMode.Vertex)
+                    {
+                        for (int v = 0; v < mesh.Vertices.Length; v++)
+                        {
+                            Vector3 world = GltfInspection.VertexWorld(mesh, mesh.Vertices[v], copyWorld, skinned);
+                            if (!GltfCameraMath.TryWorldToScreen(world, view, projection, viewport,
+                                    out Vector2 screen, out _))
+                                continue;
+                            if (screen.X < minX || screen.X > maxX || screen.Y < minY || screen.Y > maxY)
+                                continue;
+
+                            GltfSelectionTarget target = GltfSelectionTarget.FromVertex(actor, mesh, v, copy);
+                            if (options.TargetFilter != null && !options.TargetFilter(target)) continue;
+                            results.Add(target);
+                        }
+                        continue;
+                    }
+
+                    bool any = false;
+                    float screenMinX = float.MaxValue;
+                    float screenMaxX = float.MinValue;
+                    float screenMinY = float.MaxValue;
+                    float screenMaxY = float.MinValue;
+                    for (int v = 0; v < mesh.Vertices.Length; v++)
+                    {
+                        Vector3 world = GltfInspection.VertexWorld(mesh, mesh.Vertices[v], copyWorld, skinned);
+                        if (!GltfCameraMath.TryWorldToScreen(world, view, projection, viewport,
+                                out Vector2 screen, out _))
+                            continue;
+                        any = true;
+                        screenMinX = Math.Min(screenMinX, screen.X);
+                        screenMaxX = Math.Max(screenMaxX, screen.X);
+                        screenMinY = Math.Min(screenMinY, screen.Y);
+                        screenMaxY = Math.Max(screenMaxY, screen.Y);
+                    }
+
+                    if (!any || screenMaxX < minX || screenMinX > maxX ||
+                        screenMaxY < minY || screenMinY > maxY)
+                        continue;
+
+                    GltfSelectionTarget meshTarget = GltfSelectionTarget.FromMesh(actor, mesh, copy);
+                    if (options.TargetFilter != null && !options.TargetFilter(meshTarget)) continue;
+                    results.Add(meshTarget);
+                }
+            }
         }
 
         // Picks every hit under a world ray against a list of actors, nearest first.
