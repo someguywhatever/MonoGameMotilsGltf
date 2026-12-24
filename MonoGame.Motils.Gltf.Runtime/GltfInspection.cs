@@ -390,6 +390,198 @@ namespace MonoGame.Motils.Gltf.Runtime
             AddBounds(lines, new BoundingBox(min, max), color);
         }
 
+        // ---- selection bounds -------------------------------------------------------------
+
+        // World-space bounds of one selection target. Element targets measure the selected
+        // vertex, edge or triangle. Mesh targets measure one copy or every copy. Node
+        // targets measure their meshes, or the node origin when they have no mesh. Actor
+        // and model targets measure the whole model. Invalid targets return false.
+        public static bool TryGetSelectionBounds(GltfSelectionTarget target, out BoundingBox bounds)
+        {
+            bounds = default;
+            if (target == null || !target.IsValid) return false;
+
+            Matrix actorWorld = target.Actor?.World ?? Matrix.Identity;
+            if (target.Mesh != null)
+            {
+                if (target.HasVertex)
+                {
+                    Vector3 min = new Vector3(float.MaxValue);
+                    Vector3 max = new Vector3(float.MinValue);
+                    if (!EncapsulateElement(target.Mesh, actorWorld, target, target.VertexIndex, -1,
+                            -1, -1, ref min, ref max))
+                        return false;
+                    bounds = new BoundingBox(min, max);
+                    return true;
+                }
+
+                if (target.HasEdge)
+                {
+                    Vector3 min = new Vector3(float.MaxValue);
+                    Vector3 max = new Vector3(float.MinValue);
+                    if (!EncapsulateElement(target.Mesh, actorWorld, target, -1,
+                            target.EdgeVertexA, target.EdgeVertexB, -1, ref min, ref max))
+                        return false;
+                    bounds = new BoundingBox(min, max);
+                    return true;
+                }
+
+                if (target.TriangleIndex >= 0)
+                {
+                    int at = target.TriangleIndex * 3;
+                    int a = target.Mesh.Indices[at];
+                    int b = target.Mesh.Indices[at + 1];
+                    int c = target.Mesh.Indices[at + 2];
+                    Vector3 min = new Vector3(float.MaxValue);
+                    Vector3 max = new Vector3(float.MinValue);
+                    if (!EncapsulateElement(target.Mesh, actorWorld, target, -1, a, b, c,
+                            ref min, ref max))
+                        return false;
+                    bounds = new BoundingBox(min, max);
+                    return true;
+                }
+
+                return TryGetMeshCopyBounds(target.Mesh, actorWorld, target.InstanceIndex, out bounds);
+            }
+
+            if (target.Node != null && target.Model != null)
+            {
+                Vector3 min = new Vector3(float.MaxValue);
+                Vector3 max = new Vector3(float.MinValue);
+                bool any = false;
+                foreach (RuntimeMesh mesh in target.Model.Meshes)
+                {
+                    if (mesh == null || !ReferenceEquals(mesh.MeshNode, target.Node)) continue;
+                    if (!TryGetMeshCopyBounds(mesh, actorWorld, -1, out BoundingBox meshBox)) continue;
+                    min = Vector3.Min(min, meshBox.Min);
+                    max = Vector3.Max(max, meshBox.Max);
+                    any = true;
+                }
+
+                if (!any)
+                {
+                    Vector3 origin = Vector3.Transform(target.Node.WorldTransform.Translation, actorWorld);
+                    min = origin;
+                    max = origin;
+                }
+                bounds = new BoundingBox(min, max);
+                return true;
+            }
+
+            if (target.Model != null)
+            {
+                Vector3 min = new Vector3(float.MaxValue);
+                Vector3 max = new Vector3(float.MinValue);
+                bool any = false;
+                foreach (RuntimeMesh mesh in target.Model.Meshes)
+                {
+                    if (mesh == null) continue;
+                    if (!TryGetMeshCopyBounds(mesh, actorWorld, -1, out BoundingBox meshBox)) continue;
+                    min = Vector3.Min(min, meshBox.Min);
+                    max = Vector3.Max(max, meshBox.Max);
+                    any = true;
+                }
+
+                if (!any) return false;
+                bounds = new BoundingBox(min, max);
+                return true;
+            }
+
+            return false;
+        }
+
+        // World-space bounds of every valid target in a selection. Invalid targets are
+        // skipped. Returns false when no target has bounds.
+        public static bool TryGetSelectionBounds(GltfSelection selection, out BoundingBox bounds)
+        {
+            bounds = default;
+            if (selection == null || selection.Count == 0) return false;
+
+            Vector3 min = new Vector3(float.MaxValue);
+            Vector3 max = new Vector3(float.MinValue);
+            bool any = false;
+            IReadOnlyList<GltfSelectionTarget> targets = selection.Targets;
+            for (int i = 0; i < targets.Count; i++)
+            {
+                if (!TryGetSelectionBounds(targets[i], out BoundingBox targetBox)) continue;
+                min = Vector3.Min(min, targetBox.Min);
+                max = Vector3.Max(max, targetBox.Max);
+                any = true;
+            }
+
+            if (!any) return false;
+            bounds = new BoundingBox(min, max);
+            return true;
+        }
+
+        private static bool TryGetMeshCopyBounds(RuntimeMesh mesh, Matrix actorWorld, int oneCopy,
+            out BoundingBox bounds)
+        {
+            bounds = default;
+            if (mesh?.Vertices == null || mesh.Vertices.Length == 0) return false;
+
+            bool skinned = mesh.IsSkinned;
+            int copies = Math.Max(1, mesh.InstanceCount);
+            Vector3 min = new Vector3(float.MaxValue);
+            Vector3 max = new Vector3(float.MinValue);
+            bool any = false;
+
+            for (int copy = 0; copy < copies; copy++)
+            {
+                if (oneCopy >= 0 && copy != oneCopy) continue;
+                Matrix copyWorld = MeshCopyWorld(mesh, actorWorld, copy);
+                for (int i = 0; i < mesh.Vertices.Length; i++)
+                {
+                    Vector3 point = VertexWorld(mesh, mesh.Vertices[i], copyWorld, skinned);
+                    min = Vector3.Min(min, point);
+                    max = Vector3.Max(max, point);
+                    any = true;
+                }
+            }
+
+            if (!any) return false;
+            bounds = new BoundingBox(min, max);
+            return true;
+        }
+
+        private static bool EncapsulateElement(RuntimeMesh mesh, Matrix actorWorld, GltfSelectionTarget target,
+            int vertexIndex, int edgeA, int edgeB, int triangleC, ref Vector3 min, ref Vector3 max)
+        {
+            if (mesh.Vertices == null) return false;
+            bool skinned = mesh.IsSkinned;
+            int copies = Math.Max(1, mesh.InstanceCount);
+            int firstCopy = target.InstanceIndex >= 0 ? target.InstanceIndex : 0;
+            int lastCopy = target.InstanceIndex >= 0 ? target.InstanceIndex : copies - 1;
+            if (firstCopy < 0 || firstCopy >= copies || lastCopy >= copies) return false;
+
+            bool any = false;
+            for (int copy = firstCopy; copy <= lastCopy; copy++)
+            {
+                Matrix copyWorld = MeshCopyWorld(mesh, actorWorld, copy);
+                if (!EncapsulateVertex(mesh, copyWorld, skinned, vertexIndex, ref min, ref max, ref any)) return false;
+                if (edgeA >= 0 && !EncapsulateVertex(mesh, copyWorld, skinned, edgeA, ref min, ref max, ref any))
+                    return false;
+                if (edgeB >= 0 && !EncapsulateVertex(mesh, copyWorld, skinned, edgeB, ref min, ref max, ref any))
+                    return false;
+                if (triangleC >= 0 &&
+                    !EncapsulateVertex(mesh, copyWorld, skinned, triangleC, ref min, ref max, ref any))
+                    return false;
+            }
+            return any;
+        }
+
+        private static bool EncapsulateVertex(RuntimeMesh mesh, Matrix copyWorld, bool skinned, int vertexIndex,
+            ref Vector3 min, ref Vector3 max, ref bool any)
+        {
+            if (vertexIndex < 0) return true;
+            if (vertexIndex >= mesh.Vertices.Length) return false;
+            Vector3 point = VertexWorld(mesh, mesh.Vertices[vertexIndex], copyWorld, skinned);
+            min = Vector3.Min(min, point);
+            max = Vector3.Max(max, point);
+            any = true;
+            return true;
+        }
+
         // ---- combined build --------------------------------------------------------------
 
         public static List<GltfDebugLine> Build(RuntimeModel model, Matrix world, GltfInspectionOptions options)

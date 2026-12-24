@@ -540,6 +540,39 @@ Selection helper (`GltfSelection.cs`):
   `TargetFilter`. Results keep actor, mesh, copy and vertex order. The helper returns
   targets only; it does not change a selection. `GltfSelection.AddRange` adds a
   batch of targets and skips duplicates.
+- Lasso selection: `GltfPicker.PickLasso` takes a screen-space polygon with at least
+  three points, using the runtime default camera or a view, projection and viewport,
+  against an actor list or one actor. It uses the same `GltfRegionOptions` as
+  `PickRegion`. `GltfRegionMode.Mesh` selects a mesh copy when the polygon overlaps its
+  projected vertex bounds. `GltfRegionMode.Vertex` selects each vertex inside the
+  polygon. Points on a polygon edge count as inside. A concave lasso excludes meshes
+  in its notch. Fewer than three points returns no targets.
+- Brush selection: `GltfPicker.PickBrush` takes a screen center and radius, using the
+  runtime default camera or a view, projection and viewport, against an actor list or
+  one actor. It uses the same `GltfRegionOptions` as `PickRegion`. `GltfRegionMode.Mesh`
+  selects a mesh copy when the circle overlaps its projected vertex bounds.
+  `GltfRegionMode.Vertex` selects each vertex inside the circle. Points on the circle
+  count as inside. A radius of zero or less returns no targets. Paint selection is an
+  app loop: call `PickBrush` as the brush moves and pass the results to
+  `GltfSelection.AddRange`.
+- Selection locks: `GltfSelection.Lock` stores a lock per target; locking adds an
+  unselected target first. `Unlock`, `IsLocked`, `ClearLocks`, `LockedTargets` and
+  `LockedCount` read or change locks. A locked target stays selected through `Remove`,
+  `Clear`, `Toggle` and `Invert`. `Select` clears the selection and all locks. `Prune`
+  removes an invalid locked target and its lock. `Remap` moves a lock to the resolved
+  target and drops it when the target cannot be resolved.
+- Grouped element query: `GltfSelection.GetGroups()` groups selected mesh and element
+  targets by mesh copy in first-seen order. Each `GltfSelectionGroup` names the actor,
+  model, mesh and copy, sets `WholeMesh` when a mesh, hit, node or actor target covers
+  the copy, and lists sorted unique `Vertices`, `Edges` and `Triangles` (plus
+  `ElementCount`). `GltfSelectionEdge` stores its endpoints low to high. Invalid
+  targets and targets with no mesh are skipped.
+- Selection bounds: `GltfInspection.TryGetSelectionBounds` takes one target or a
+  whole selection and returns world-space axis-aligned bounds. Element targets use
+  their vertex, edge or triangle points. Mesh targets use one copy or every copy.
+  Node targets use their meshes, or the node origin when they have no mesh. Actor
+  and model targets use all model meshes. Invalid targets return false or are skipped
+  in a selection union.
 - Highlight helpers: `GltfInspection.BuildSelection(GltfSelectionTarget)` draws
   actor/model bounds, node meshes, mesh bounds plus wireframe, a vertex cross, an
   edge line, or a three-edge triangle outline. `BuildSelection(GltfSelection)`
@@ -552,37 +585,53 @@ Selection helper (`GltfSelection.cs`):
 
 Pick helpers:
 
+- `GltfPickCycle` moves through overlapping hits under one cursor position. The app
+  passes the `PickAll` list to the constructor or `Reset`. `Next` starts at the first
+  hit and wraps around; `Previous` starts at the last hit and wraps around.
+  `Current` and `Index` report the position, which is null and -1 before the first
+  move and after `Reset` or `Clear`. `Reset` copies the hits and skips null entries.
 - `GltfPickOptions.HitFilter` is a per-hit filter. `Pick` keeps testing other
   candidates when the nearest hit is rejected. `PickAll` returns every hit under a
   ray or screen pixel, sorted nearest first. PickAll overloads cover runtime, actor
   list, actor, model and placed model. Bounds-only PickAll returns one box hit per
   mesh copy. `GltfTriangleTree` has an internal all-hit traversal for this.
 
-Checked by 10 new CPU tests: pick details on the skinned rig (names, material, bones,
+Checked by 16 new CPU tests: pick details on the skinned rig (names, material, bones,
 EditIds, barycentric sum, UV interpolation, bounds hit), selection state and active
 target rules, pick identity across actor/node/mesh/triangle/copy levels, PickAll
-ordering and hit filtering, vertex/edge/face targets, matching, highlights and
+ordering and hit filtering, hit cycling with wrap, reset and clear, vertex/edge/face targets, matching, highlights and
 remap, target validation and pruning including remap after a topology change,
-region marquee selection for meshes and vertices with filters, remap across a
-reload and dropping unresolved targets, multi-target highlights and triangle
-outline, and document hierarchy queries.
-Tests: 163 passed, 0 failed, 0 known gaps.
+region marquee selection for meshes and vertices with filters, lasso selection for
+  meshes and vertices including edge points, a concave notch and filters, brush
+  selection for meshes and vertices with radius, edge point, paint-add and filter
+    checks, selection bounds for targets, copies, elements and unions, selection locks, remap across a reload and dropping
+  unresolved targets, multi-target highlights and triangle outline, grouped element
+  queries, and document hierarchy queries.
+Tests: 169 passed, 0 failed, 0 known gaps.
 
 Limits of the first slice:
 
-- Lasso, paint, selection locks as stored state and property queries are not added.
-  Region selection uses a rectangle only. Mesh region hit tests use projected vertex
-  bounds, not exact projected triangle edges; points behind the camera are skipped.
+- Paint selection is a brush helper plus `AddRange`; the brush radius and stroke state
+  are not stored.
+  Region selection uses a rectangle, a lasso polygon or a brush circle only. Mesh region hit tests use
+  projected vertex bounds, not exact projected triangle edges; points behind the
+  camera are skipped. Selection bounds are axis-aligned only; there is no oriented
+  box or stored pivot.
 - Vertex, edge and triangle targets use mesh element indices. `IsValid` and
   `Prune` catch targets whose indices no longer exist. Indices that still exist but
-  point at different geometry after a reorder need an app-level check. A vertex
-  region is a flat list of vertex targets; there is no grouped vertex or edge set.
-- Multi-selection highlight lines are CPU-tested only; no GPU proof run has drawn
-  them yet. The overlay text pass is still not GPU-checked.
+  point at different geometry after a reorder need an app-level check.   Grouped element lists come from `GltfSelection.GetGroups()`.
+- Highlight lines and overlay text are GPU-checked by
+  `MonoGame.Motils.Gltf.Demo.SelectionProof` (DesktopGL, RigSkinTest model): it draws
+  mesh, vertex, edge, triangle, brush, lasso and region highlights plus overlay text
+  with a runtime bitmap font, and saves snapshots `00_scene_clean.png` to
+  `03_region_locks_text.png` and `selection.log`. It exits with code 1 when a check
+  fails. Vulkan and DX12 runs of this demo are not done yet.
 - `Remap` maps actor and model targets to a new actor; it does not keep app-side
   history or undo. Hand-built models without EditIds use a mesh index/name fallback.
-- There is no built-in overlap cycling cursor; apps call `PickAll` and move through
-  the sorted hits.
+- `GltfPickCycle` only moves through the hits it is given. Cursor position, click
+  history and skipping hits already selected stay in the app.
+- The selection proof demo is a scripted scene; it has no live mouse or keyboard
+  controls.
 
 ## Phase 7 result
 

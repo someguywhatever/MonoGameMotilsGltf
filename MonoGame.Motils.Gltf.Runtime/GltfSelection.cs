@@ -312,17 +312,71 @@ namespace MonoGame.Motils.Gltf.Runtime
         }
     }
 
-    // Application selection state: an ordered set of targets plus a separate active
-    // target. It holds no input behavior and no drawing state. The app calls it from
+    // One mesh edge between two vertex indices. Endpoints are normalized low to high,
+    // so (a, b) and (b, a) are equal.
+    public readonly struct GltfSelectionEdge : IEquatable<GltfSelectionEdge>
+    {
+        public GltfSelectionEdge(int vertexA, int vertexB)
+        {
+            VertexA = Math.Min(vertexA, vertexB);
+            VertexB = Math.Max(vertexA, vertexB);
+        }
+
+        public int VertexA { get; }
+        public int VertexB { get; }
+
+        public bool Equals(GltfSelectionEdge other) => VertexA == other.VertexA && VertexB == other.VertexB;
+        public override bool Equals(object obj) => obj is GltfSelectionEdge other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(VertexA, VertexB);
+        public static bool operator ==(GltfSelectionEdge a, GltfSelectionEdge b) => a.Equals(b);
+        public static bool operator !=(GltfSelectionEdge a, GltfSelectionEdge b) => !a.Equals(b);
+    }
+
+    // Selected elements of one mesh copy. WholeMesh is true when a mesh, hit, node or
+    // actor target covers the whole mesh copy; such a target adds no element indices.
+    // Element lists are sorted and unique.
+    public sealed class GltfSelectionGroup
+    {
+        internal GltfSelectionGroup(GltfActor actor, RuntimeModel model, RuntimeMesh mesh, int instanceIndex,
+            bool wholeMesh, int[] vertices, GltfSelectionEdge[] edges, int[] triangles)
+        {
+            Actor = actor;
+            Model = model;
+            Mesh = mesh;
+            InstanceIndex = instanceIndex;
+            WholeMesh = wholeMesh;
+            Vertices = vertices;
+            Edges = edges;
+            Triangles = triangles;
+        }
+
+        public GltfActor Actor { get; }
+        public RuntimeModel Model { get; }
+        public RuntimeMesh Mesh { get; }
+        public int InstanceIndex { get; }
+        public bool WholeMesh { get; }
+        public IReadOnlyList<int> Vertices { get; }
+        public IReadOnlyList<GltfSelectionEdge> Edges { get; }
+        public IReadOnlyList<int> Triangles { get; }
+        public int ElementCount => Vertices.Count + Edges.Count + Triangles.Count;
+    }
+
+    // Application selection state: an ordered set of targets, a separate active target
+    // and an optional lock per target. A locked target stays selected: Remove, Clear,
+    // Toggle and Invert keep it. Select clears the selection and all locks. It holds no
+    // input behavior and no drawing state. The app calls it from
     // its own click and key handling, then asks GltfInspection or GltfDebugOverlay for
     // highlight lines.
     public sealed class GltfSelection
     {
         private readonly List<GltfSelectionTarget> _targets = new List<GltfSelectionTarget>();
+        private readonly List<GltfSelectionTarget> _locks = new List<GltfSelectionTarget>();
 
         public IReadOnlyList<GltfSelectionTarget> Targets => _targets;
+        public IReadOnlyList<GltfSelectionTarget> LockedTargets => _locks;
         public GltfSelectionTarget Active { get; private set; }
         public int Count => _targets.Count;
+        public int LockedCount => _locks.Count;
         public bool HasSelection => _targets.Count > 0;
 
         // Replaces the selection with one target and makes it active.
@@ -330,6 +384,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         {
             if (target == null) throw new ArgumentNullException(nameof(target));
             _targets.Clear();
+            _locks.Clear();
             _targets.Add(target);
             Active = target;
         }
@@ -359,13 +414,14 @@ namespace MonoGame.Motils.Gltf.Runtime
             return added;
         }
 
-        // Removes a target. When the active target is removed, the last remaining target
-        // becomes active, or the active target becomes null.
+        // Removes a target. A locked target is kept. When the active target is removed,
+        // the last remaining target becomes active, or the active target becomes null.
         public bool Remove(GltfSelectionTarget target)
         {
             if (target == null) return false;
             int index = IndexOf(target);
             if (index < 0) return false;
+            if (IsLocked(_targets[index])) return false;
 
             GltfSelectionTarget removed = _targets[index];
             _targets.RemoveAt(index);
@@ -374,13 +430,14 @@ namespace MonoGame.Motils.Gltf.Runtime
             return true;
         }
 
-        // Adds the target when absent, removes it when present. Returns true when the
-        // target is selected at the end.
+        // Adds the target when absent, removes it when present. A locked target stays
+        // selected. Returns true when the target is selected at the end.
         public bool Toggle(GltfSelectionTarget target)
         {
             if (target == null) throw new ArgumentNullException(nameof(target));
             if (Contains(target))
             {
+                if (ContainsLock(target)) return true;
                 Remove(target);
                 return false;
             }
@@ -403,10 +460,56 @@ namespace MonoGame.Motils.Gltf.Runtime
             Active = target;
         }
 
+        // Removes every unlocked target. Locked targets stay selected and keep their
+        // locks.
         public void Clear()
         {
-            _targets.Clear();
-            Active = null;
+            for (int i = _targets.Count - 1; i >= 0; i--)
+            {
+                if (!IsLocked(_targets[i])) _targets.RemoveAt(i);
+            }
+
+            if (Active != null && IndexOf(Active) < 0)
+                Active = _targets.Count > 0 ? _targets[_targets.Count - 1] : null;
+        }
+
+        // Locks a target so Remove, Clear, Toggle and Invert keep it selected. A target
+        // that is not selected is added first. Duplicate locks are ignored.
+        public void Lock(GltfSelectionTarget target)
+        {
+            if (target == null) throw new ArgumentNullException(nameof(target));
+            if (!Contains(target)) Add(target);
+            if (!ContainsLock(target)) _locks.Add(target);
+        }
+
+        // Removes the lock from a target. Returns false when it was not locked.
+        public bool Unlock(GltfSelectionTarget target)
+        {
+            if (target == null) return false;
+            int index = IndexOfLock(target);
+            if (index < 0) return false;
+            _locks.RemoveAt(index);
+            return true;
+        }
+
+        public bool IsLocked(GltfSelectionTarget target)
+        {
+            if (target == null) return false;
+            return IndexOfLock(target) >= 0;
+        }
+
+        public void ClearLocks()
+        {
+            _locks.Clear();
+        }
+
+        private bool ContainsLock(GltfSelectionTarget target) => IndexOfLock(target) >= 0;
+
+        private int IndexOfLock(GltfSelectionTarget target)
+        {
+            for (int i = 0; i < _locks.Count; i++)
+                if (_locks[i].SameTarget(target)) return i;
+            return -1;
         }
 
         public bool Contains(GltfSelectionTarget target)
@@ -423,6 +526,8 @@ namespace MonoGame.Motils.Gltf.Runtime
             for (int i = _targets.Count - 1; i >= 0; i--)
             {
                 if (_targets[i].IsValid) continue;
+                int lockIndex = IndexOfLock(_targets[i]);
+                if (lockIndex >= 0) _locks.RemoveAt(lockIndex);
                 _targets.RemoveAt(i);
                 removed++;
             }
@@ -430,6 +535,75 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (Active != null && IndexOf(Active) < 0)
                 Active = _targets.Count > 0 ? _targets[_targets.Count - 1] : null;
             return removed;
+        }
+
+        // Groups the selected mesh and element targets by mesh copy, in first-seen
+        // order. A target with no element index covers the whole mesh copy and sets
+        // WholeMesh. Element lists are sorted and unique. Invalid targets and targets
+        // with no mesh (actor, model and node targets) are skipped.
+        public IReadOnlyList<GltfSelectionGroup> GetGroups()
+        {
+            var groups = new List<GroupBuilder>();
+            foreach (GltfSelectionTarget target in _targets)
+            {
+                if (target.Mesh == null || !target.IsValid) continue;
+                GroupBuilder group = null;
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    if (ReferenceEquals(groups[i].Mesh, target.Mesh) &&
+                        groups[i].InstanceIndex == target.InstanceIndex)
+                    {
+                        group = groups[i];
+                        break;
+                    }
+                }
+
+                if (group == null)
+                {
+                    group = new GroupBuilder(target.Actor, target.Model, target.Mesh, target.InstanceIndex);
+                    groups.Add(group);
+                }
+
+                if (target.HasVertex) group.Vertices.Add(target.VertexIndex);
+                if (target.HasEdge) group.Edges.Add(new GltfSelectionEdge(target.EdgeVertexA, target.EdgeVertexB));
+                if (target.HasTriangle) group.Triangles.Add(target.TriangleIndex);
+                if (!target.HasVertex && !target.HasEdge && !target.HasTriangle) group.WholeMesh = true;
+            }
+
+            var result = new List<GltfSelectionGroup>(groups.Count);
+            foreach (GroupBuilder group in groups)
+            {
+                int[] vertices = group.Vertices.ToArray();
+                Array.Sort(vertices);
+                GltfSelectionEdge[] edges = group.Edges.ToArray();
+                Array.Sort(edges, (a, b) => a.VertexA != b.VertexA ?
+                    a.VertexA.CompareTo(b.VertexA) : a.VertexB.CompareTo(b.VertexB));
+                int[] triangles = group.Triangles.ToArray();
+                Array.Sort(triangles);
+                result.Add(new GltfSelectionGroup(group.Actor, group.Model, group.Mesh,
+                    group.InstanceIndex, group.WholeMesh, vertices, edges, triangles));
+            }
+            return result;
+        }
+
+        private sealed class GroupBuilder
+        {
+            public GroupBuilder(GltfActor actor, RuntimeModel model, RuntimeMesh mesh, int instanceIndex)
+            {
+                Actor = actor;
+                Model = model;
+                Mesh = mesh;
+                InstanceIndex = instanceIndex;
+            }
+
+            public GltfActor Actor { get; }
+            public RuntimeModel Model { get; }
+            public RuntimeMesh Mesh { get; }
+            public int InstanceIndex { get; }
+            public bool WholeMesh { get; set; }
+            public HashSet<int> Vertices { get; } = new HashSet<int>();
+            public HashSet<GltfSelectionEdge> Edges { get; } = new HashSet<GltfSelectionEdge>();
+            public HashSet<int> Triangles { get; } = new HashSet<int>();
         }
 
         // True when a pick hit is covered by any selected target.
@@ -441,8 +615,8 @@ namespace MonoGame.Motils.Gltf.Runtime
             return false;
         }
 
-        // Adds every candidate not selected and removes every candidate selected.
-        // Returns the selected count after the change.
+        // Adds every candidate not selected and removes every candidate selected. A
+        // locked candidate stays selected. Returns the selected count after the change.
         public int Invert(IEnumerable<GltfSelectionTarget> candidates)
         {
             if (candidates == null) throw new ArgumentNullException(nameof(candidates));
@@ -450,7 +624,10 @@ namespace MonoGame.Motils.Gltf.Runtime
             {
                 if (candidate == null) continue;
                 int index = IndexOf(candidate);
-                if (index >= 0) _targets.RemoveAt(index);
+                if (index >= 0)
+                {
+                    if (!IsLocked(_targets[index])) _targets.RemoveAt(index);
+                }
                 else _targets.Add(candidate);
             }
 
@@ -495,8 +672,25 @@ namespace MonoGame.Motils.Gltf.Runtime
                 else active = null;
             }
 
+            var mappedLocks = new List<GltfSelectionTarget>(_locks.Count);
+            foreach (GltfSelectionTarget locked in _locks)
+            {
+                GltfSelectionTarget mappedLock = locked;
+                if (IsRelated(locked, oldActor))
+                {
+                    if (!TryResolve(locked, oldActor, newActor, out mappedLock)) continue;
+                }
+
+                bool duplicate = false;
+                for (int i = 0; i < mappedLocks.Count; i++)
+                    if (mappedLocks[i].SameTarget(mappedLock)) { duplicate = true; break; }
+                if (!duplicate) mappedLocks.Add(mappedLock);
+            }
+
             _targets.Clear();
             _targets.AddRange(updated);
+            _locks.Clear();
+            _locks.AddRange(mappedLocks);
             Active = active;
             return remapped;
         }

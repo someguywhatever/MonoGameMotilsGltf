@@ -8,6 +8,7 @@
   <Project Path="MonoGame.Motils.Gltf.Demo.DX12/MonoGame.Motils.Gltf.Demo.DX12.csproj" />
   <Project Path="MonoGame.Motils.Gltf.Demo.OpenGL/MonoGame.Motils.Gltf.Demo.OpenGL.csproj" />
   <Project Path="MonoGame.Motils.Gltf.Demo.Proof/MonoGame.Motils.Gltf.Demo.Proof.csproj" />
+  <Project Path="MonoGame.Motils.Gltf.Demo.SelectionProof/MonoGame.Motils.Gltf.Demo.SelectionProof.csproj" />
   <Project Path="MonoGame.Motils.Gltf.Demo.Proof.Vulkan/MonoGame.Motils.Gltf.Demo.Proof.Vulkan.csproj" />
   <Project Path="MonoGame.Motils.Gltf.Demo.Proof.DX12/MonoGame.Motils.Gltf.Demo.Proof.DX12.csproj" />
   <Project Path="Samples/QuickStart/QuickStart.csproj" />

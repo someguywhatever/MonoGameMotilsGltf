@@ -111,6 +111,69 @@ namespace MonoGame.Motils.Gltf.Runtime
         public int DocumentPrimitiveEditId => Mesh?.DocumentPrimitiveEditId ?? -1;
     }
 
+    // Moves through overlapping hits under one cursor position. The app calls PickAll,
+    // passes the hits to Reset or the constructor, and calls Next or Previous on each
+    // repeated click. Order is the hit order it was given, so nearest comes first.
+    public sealed class GltfPickCycle
+    {
+        private readonly List<GltfPickHit> _hits = new List<GltfPickHit>();
+        private int _index = -1;
+
+        public GltfPickCycle()
+        {
+        }
+
+        public GltfPickCycle(IEnumerable<GltfPickHit> hits)
+        {
+            Reset(hits);
+        }
+
+        public IReadOnlyList<GltfPickHit> Hits => _hits;
+        public int Count => _hits.Count;
+
+        // Index of the current hit, or -1 before the first move and after Reset or Clear.
+        public int Index => _index;
+
+        public GltfPickHit Current => _index >= 0 && _index < _hits.Count ? _hits[_index] : null;
+
+        // Replaces the hits and clears the current hit. Null entries are skipped. The
+        // cycle keeps its own copy of the list.
+        public void Reset(IEnumerable<GltfPickHit> hits)
+        {
+            if (hits == null) throw new ArgumentNullException(nameof(hits));
+            _hits.Clear();
+            foreach (GltfPickHit hit in hits)
+            {
+                if (hit != null) _hits.Add(hit);
+            }
+            _index = -1;
+        }
+
+        public void Clear()
+        {
+            _hits.Clear();
+            _index = -1;
+        }
+
+        // Returns the current hit, or null when there are no hits. The first call selects
+        // the first hit; later calls wrap around to the first hit.
+        public GltfPickHit Next()
+        {
+            if (_hits.Count == 0) return null;
+            _index = _index < 0 ? 0 : (_index + 1) % _hits.Count;
+            return _hits[_index];
+        }
+
+        // Returns the current hit, or null when there are no hits. The first call selects
+        // the last hit; later calls wrap around to the last hit.
+        public GltfPickHit Previous()
+        {
+            if (_hits.Count == 0) return null;
+            _index = _index < 0 ? _hits.Count - 1 : (_index - 1 + _hits.Count) % _hits.Count;
+            return _hits[_index];
+        }
+    }
+
     // CPU ray picking against runtime meshes. Transforms match the renderer: skinned
     // meshes use bone matrices, other meshes use their node world matrix, and every copy
     // of an instanced mesh gets its own world matrix. Skinning and morph positions come
@@ -177,20 +240,12 @@ namespace MonoGame.Motils.Gltf.Runtime
             GltfRegionOptions options = null)
         {
             if (actors == null) throw new ArgumentNullException(nameof(actors));
-            var results = new List<GltfSelectionTarget>();
+            if (viewport.Width <= 0 || viewport.Height <= 0) return new List<GltfSelectionTarget>();
             options ??= new GltfRegionOptions();
-            if (viewport.Width <= 0 || viewport.Height <= 0) return results;
 
             NormalizeRect(screenRect, out float minX, out float maxX, out float minY, out float maxY);
-            for (int i = 0; i < actors.Count; i++)
-            {
-                GltfActor actor = actors[i];
-                if (actor?.Model == null) continue;
-                if (options.ActorFilter != null && !options.ActorFilter(actor)) continue;
-                CollectRegion(results, actor, actor.Model, actor.World, minX, maxX, minY, maxY,
-                    view, projection, viewport, options);
-            }
-            return results;
+            return PickShape(actors, new RectangleRegion(minX, maxX, minY, maxY), view, projection, viewport,
+                options);
         }
 
         // Selects targets under a screen rectangle against one actor.
@@ -198,14 +253,118 @@ namespace MonoGame.Motils.Gltf.Runtime
             Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options = null)
         {
             if (actor == null) throw new ArgumentNullException(nameof(actor));
-            var results = new List<GltfSelectionTarget>();
-            if (actor.Model == null) return results;
+            if (actor.Model == null) return new List<GltfSelectionTarget>();
+            if (viewport.Width <= 0 || viewport.Height <= 0) return new List<GltfSelectionTarget>();
             options ??= new GltfRegionOptions();
-            if (viewport.Width <= 0 || viewport.Height <= 0) return results;
 
             NormalizeRect(screenRect, out float minX, out float maxX, out float minY, out float maxY);
-            CollectRegion(results, actor, actor.Model, actor.World, minX, maxX, minY, maxY,
-                view, projection, viewport, options);
+            return PickShape(actor, new RectangleRegion(minX, maxX, minY, maxY), view, projection, viewport,
+                options);
+        }
+
+        // Selects targets under a screen-space lasso polygon using the runtime's default camera.
+        // The polygon is a closed loop of screen points. It needs at least three points.
+        public static List<GltfSelectionTarget> PickLasso(GltfRuntime runtime, IReadOnlyList<Vector2> polygon,
+            GltfRegionOptions options = null)
+        {
+            if (runtime == null) throw new ArgumentNullException(nameof(runtime));
+            Viewport viewport = runtime.GraphicsDevice.Viewport;
+            float aspect = viewport.Width / (float)Math.Max(1, viewport.Height);
+            Matrix view = runtime.Camera.GetView();
+            Matrix projection = runtime.Camera.GetProjection(aspect);
+            return PickLasso(runtime.Actors, polygon, view, projection, viewport, options);
+        }
+
+        // Selects targets under a screen-space lasso polygon against a list of actors.
+        // GltfRegionMode.Mesh selects a mesh copy when the polygon overlaps its projected
+        // vertex bounds. GltfRegionMode.Vertex selects each vertex inside the polygon.
+        // Points on the polygon edge count as inside. A polygon with fewer than three
+        // points selects nothing.
+        public static List<GltfSelectionTarget> PickLasso(IReadOnlyList<GltfActor> actors,
+            IReadOnlyList<Vector2> polygon, Matrix view, Matrix projection, Viewport viewport,
+            GltfRegionOptions options = null)
+        {
+            if (actors == null) throw new ArgumentNullException(nameof(actors));
+            if (polygon == null) throw new ArgumentNullException(nameof(polygon));
+            if (viewport.Width <= 0 || viewport.Height <= 0 || polygon.Count < 3)
+                return new List<GltfSelectionTarget>();
+            options ??= new GltfRegionOptions();
+            return PickShape(actors, new PolygonRegion(polygon), view, projection, viewport, options);
+        }
+
+        // Selects targets under a screen-space lasso polygon against one actor.
+        public static List<GltfSelectionTarget> PickLasso(GltfActor actor, IReadOnlyList<Vector2> polygon,
+            Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options = null)
+        {
+            if (actor == null) throw new ArgumentNullException(nameof(actor));
+            if (polygon == null) throw new ArgumentNullException(nameof(polygon));
+            if (actor.Model == null || viewport.Width <= 0 || viewport.Height <= 0 || polygon.Count < 3)
+                return new List<GltfSelectionTarget>();
+            options ??= new GltfRegionOptions();
+            return PickShape(actor, new PolygonRegion(polygon), view, projection, viewport, options);
+        }
+
+        // Selects targets under a screen-space brush circle using the runtime's default camera.
+        public static List<GltfSelectionTarget> PickBrush(GltfRuntime runtime, Vector2 center, float radius,
+            GltfRegionOptions options = null)
+        {
+            if (runtime == null) throw new ArgumentNullException(nameof(runtime));
+            Viewport viewport = runtime.GraphicsDevice.Viewport;
+            float aspect = viewport.Width / (float)Math.Max(1, viewport.Height);
+            Matrix view = runtime.Camera.GetView();
+            Matrix projection = runtime.Camera.GetProjection(aspect);
+            return PickBrush(runtime.Actors, center, radius, view, projection, viewport, options);
+        }
+
+        // Selects targets under a screen-space brush circle against a list of actors.
+        // GltfRegionMode.Mesh selects a mesh copy when the circle overlaps its projected
+        // vertex bounds. GltfRegionMode.Vertex selects each vertex inside the circle.
+        // Points on the circle count as inside. A radius of zero or less selects nothing.
+        // Paint selection is an app loop: call PickBrush again as the brush moves and
+        // pass the results to GltfSelection.AddRange.
+        public static List<GltfSelectionTarget> PickBrush(IReadOnlyList<GltfActor> actors, Vector2 center,
+            float radius, Matrix view, Matrix projection, Viewport viewport,
+            GltfRegionOptions options = null)
+        {
+            if (actors == null) throw new ArgumentNullException(nameof(actors));
+            if (viewport.Width <= 0 || viewport.Height <= 0 || !(radius > 0f))
+                return new List<GltfSelectionTarget>();
+            options ??= new GltfRegionOptions();
+            return PickShape(actors, new CircleRegion(center, radius), view, projection, viewport, options);
+        }
+
+        // Selects targets under a screen-space brush circle against one actor.
+        public static List<GltfSelectionTarget> PickBrush(GltfActor actor, Vector2 center, float radius,
+            Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options = null)
+        {
+            if (actor == null) throw new ArgumentNullException(nameof(actor));
+            if (actor.Model == null || viewport.Width <= 0 || viewport.Height <= 0 || !(radius > 0f))
+                return new List<GltfSelectionTarget>();
+            options ??= new GltfRegionOptions();
+            return PickShape(actor, new CircleRegion(center, radius), view, projection, viewport, options);
+        }
+
+        private static List<GltfSelectionTarget> PickShape(IReadOnlyList<GltfActor> actors, RegionShape shape,
+            Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options)
+        {
+            var results = new List<GltfSelectionTarget>();
+            for (int i = 0; i < actors.Count; i++)
+            {
+                GltfActor actor = actors[i];
+                if (actor?.Model == null) continue;
+                if (options.ActorFilter != null && !options.ActorFilter(actor)) continue;
+                CollectRegion(results, actor, actor.Model, actor.World, shape, view, projection, viewport,
+                    options);
+            }
+            return results;
+        }
+
+        private static List<GltfSelectionTarget> PickShape(GltfActor actor, RegionShape shape,
+            Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options)
+        {
+            var results = new List<GltfSelectionTarget>();
+            CollectRegion(results, actor, actor.Model, actor.World, shape, view, projection, viewport,
+                options);
             return results;
         }
 
@@ -222,9 +381,198 @@ namespace MonoGame.Motils.Gltf.Runtime
             maxY = Math.Max(y0, y1);
         }
 
+        // A screen-space region used by rectangle, lasso and brush selection. Contains
+        // tests one projected point; Overlaps tests a projected vertex bounds rectangle.
+        private abstract class RegionShape
+        {
+            public abstract bool Contains(float x, float y);
+            public abstract bool Overlaps(float minX, float maxX, float minY, float maxY);
+        }
+
+        private sealed class RectangleRegion : RegionShape
+        {
+            private readonly float _minX;
+            private readonly float _maxX;
+            private readonly float _minY;
+            private readonly float _maxY;
+
+            public RectangleRegion(float minX, float maxX, float minY, float maxY)
+            {
+                _minX = minX;
+                _maxX = maxX;
+                _minY = minY;
+                _maxY = maxY;
+            }
+
+            public override bool Contains(float x, float y)
+            {
+                return x >= _minX && x <= _maxX && y >= _minY && y <= _maxY;
+            }
+
+            public override bool Overlaps(float minX, float maxX, float minY, float maxY)
+            {
+                return !(maxX < _minX || minX > _maxX || maxY < _minY || minY > _maxY);
+            }
+        }
+
+        private sealed class PolygonRegion : RegionShape
+        {
+            private readonly Vector2[] _points;
+            private readonly float _minX;
+            private readonly float _maxX;
+            private readonly float _minY;
+            private readonly float _maxY;
+
+            public PolygonRegion(IReadOnlyList<Vector2> polygon)
+            {
+                _points = new Vector2[polygon.Count];
+                _minX = float.MaxValue;
+                _maxX = float.MinValue;
+                _minY = float.MaxValue;
+                _maxY = float.MinValue;
+                for (int i = 0; i < polygon.Count; i++)
+                {
+                    Vector2 point = polygon[i];
+                    _points[i] = point;
+                    _minX = Math.Min(_minX, point.X);
+                    _maxX = Math.Max(_maxX, point.X);
+                    _minY = Math.Min(_minY, point.Y);
+                    _maxY = Math.Max(_maxY, point.Y);
+                }
+            }
+
+            public override bool Contains(float x, float y)
+            {
+                return PolygonContainsPoint(_points, x, y);
+            }
+
+            public override bool Overlaps(float minX, float maxX, float minY, float maxY)
+            {
+                if (maxX < _minX || minX > _maxX || maxY < _minY || minY > _maxY) return false;
+
+                // A lasso point inside the bounds.
+                for (int i = 0; i < _points.Length; i++)
+                {
+                    Vector2 point = _points[i];
+                    if (point.X >= minX && point.X <= maxX && point.Y >= minY && point.Y <= maxY)
+                        return true;
+                }
+
+                // A bounds corner inside the lasso.
+                if (Contains(minX, minY) || Contains(maxX, minY) ||
+                    Contains(minX, maxY) || Contains(maxX, maxY))
+                    return true;
+
+                // A lasso edge crossing the bounds.
+                for (int i = 0; i < _points.Length; i++)
+                {
+                    Vector2 a = _points[i];
+                    Vector2 b = _points[(i + 1) % _points.Length];
+                    if (SegmentMeetsRect(a, b, minX, maxX, minY, maxY)) return true;
+                }
+                return false;
+            }
+        }
+
+        private sealed class CircleRegion : RegionShape
+        {
+            private const float Tolerance = 1e-3f;
+            private readonly float _centerX;
+            private readonly float _centerY;
+            private readonly float _radiusSquared;
+
+            public CircleRegion(Vector2 center, float radius)
+            {
+                _centerX = center.X;
+                _centerY = center.Y;
+                _radiusSquared = radius * radius;
+            }
+
+            public override bool Contains(float x, float y)
+            {
+                float dx = x - _centerX;
+                float dy = y - _centerY;
+                return dx * dx + dy * dy <= _radiusSquared + Tolerance;
+            }
+
+            public override bool Overlaps(float minX, float maxX, float minY, float maxY)
+            {
+                // Nearest point of the rectangle to the circle center.
+                float nx = Math.Min(Math.Max(_centerX, minX), maxX);
+                float ny = Math.Min(Math.Max(_centerY, minY), maxY);
+                float dx = _centerX - nx;
+                float dy = _centerY - ny;
+                return dx * dx + dy * dy <= _radiusSquared + Tolerance;
+            }
+        }
+
+        // Even-odd point in polygon test. Points on an edge count as inside.
+        private static bool PolygonContainsPoint(Vector2[] points, float x, float y)
+        {
+            bool inside = false;
+            int count = points.Length;
+            for (int i = 0, j = count - 1; i < count; j = i++)
+            {
+                Vector2 a = points[j];
+                Vector2 b = points[i];
+                if (PointOnSegment(a, b, x, y)) return true;
+                if ((a.Y > y) != (b.Y > y))
+                {
+                    float crossX = a.X + (b.X - a.X) * ((y - a.Y) / (b.Y - a.Y));
+                    if (x < crossX) inside = !inside;
+                }
+            }
+            return inside;
+        }
+
+        private static bool PointOnSegment(Vector2 a, Vector2 b, float x, float y)
+        {
+            float dx = b.X - a.X;
+            float dy = b.Y - a.Y;
+            float length = MathF.Sqrt(dx * dx + dy * dy);
+            if (length <= 1e-6f)
+                return MathF.Abs(x - a.X) <= 1e-4f && MathF.Abs(y - a.Y) <= 1e-4f;
+
+            float cross = dx * (y - a.Y) - dy * (x - a.X);
+            if (MathF.Abs(cross) / length > 1e-4f) return false;
+            return x >= Math.Min(a.X, b.X) - 1e-4f && x <= Math.Max(a.X, b.X) + 1e-4f &&
+                   y >= Math.Min(a.Y, b.Y) - 1e-4f && y <= Math.Max(a.Y, b.Y) + 1e-4f;
+        }
+
+        // Liang-Barsky clip test: true when segment a-b touches the rectangle.
+        private static bool SegmentMeetsRect(Vector2 a, Vector2 b, float minX, float maxX,
+            float minY, float maxY)
+        {
+            float t0 = 0f;
+            float t1 = 1f;
+            float dx = b.X - a.X;
+            float dy = b.Y - a.Y;
+            return ClipTest(-dx, a.X - minX, ref t0, ref t1) &&
+                   ClipTest(dx, maxX - a.X, ref t0, ref t1) &&
+                   ClipTest(-dy, a.Y - minY, ref t0, ref t1) &&
+                   ClipTest(dy, maxY - a.Y, ref t0, ref t1);
+        }
+
+        private static bool ClipTest(float p, float q, ref float t0, ref float t1)
+        {
+            if (MathF.Abs(p) < 1e-9f) return q >= 0f;
+            float r = q / p;
+            if (p < 0f)
+            {
+                if (r > t1) return false;
+                if (r > t0) t0 = r;
+            }
+            else
+            {
+                if (r < t0) return false;
+                if (r < t1) t1 = r;
+            }
+            return true;
+        }
+
         private static void CollectRegion(List<GltfSelectionTarget> results, GltfActor actor, RuntimeModel model,
-            Matrix actorWorld, float minX, float maxX, float minY, float maxY,
-            Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options)
+            Matrix actorWorld, RegionShape shape, Matrix view, Matrix projection, Viewport viewport,
+            GltfRegionOptions options)
         {
             List<RuntimeMesh> meshes = model.Meshes;
             for (int meshIndex = 0; meshIndex < meshes.Count; meshIndex++)
@@ -248,8 +596,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                             if (!GltfCameraMath.TryWorldToScreen(world, view, projection, viewport,
                                     out Vector2 screen, out _))
                                 continue;
-                            if (screen.X < minX || screen.X > maxX || screen.Y < minY || screen.Y > maxY)
-                                continue;
+                            if (!shape.Contains(screen.X, screen.Y)) continue;
 
                             GltfSelectionTarget target = GltfSelectionTarget.FromVertex(actor, mesh, v, copy);
                             if (options.TargetFilter != null && !options.TargetFilter(target)) continue;
@@ -276,8 +623,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                         screenMaxY = Math.Max(screenMaxY, screen.Y);
                     }
 
-                    if (!any || screenMaxX < minX || screenMinX > maxX ||
-                        screenMaxY < minY || screenMinY > maxY)
+                    if (!any || !shape.Overlaps(screenMinX, screenMaxX, screenMinY, screenMaxY))
                         continue;
 
                     GltfSelectionTarget meshTarget = GltfSelectionTarget.FromMesh(actor, mesh, copy);

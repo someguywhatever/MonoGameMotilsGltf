@@ -23,9 +23,15 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Select_StateAndActiveTarget", StateAndActive);
             Harness.Run("Select_PickIdentityAndTriangle", PickIdentityAndTriangle);
             Harness.Run("Pick_PickAllAndHitFilter", PickAllAndHitFilter);
+            Harness.Run("Pick_HitCycle", HitCycle);
             Harness.Run("Select_VertexEdgeFaceTargets", VertexEdgeFaceTargets);
             Harness.Run("Select_ValidationAndPrune", ValidationAndPrune);
             Harness.Run("Select_RegionMarquee", RegionMarquee);
+            Harness.Run("Select_LassoMarquee", LassoMarquee);
+            Harness.Run("Select_BrushMarquee", BrushMarquee);
+            Harness.Run("Select_GroupedElements", GroupedElements);
+            Harness.Run("Select_Locks", Locks);
+            Harness.Run("Select_Bounds", SelectionBounds);
             Harness.Run("Select_RemapAcrossReload", () => RemapAcrossReload(root));
             Harness.Run("Select_MultiHighlight", MultiHighlight);
             Harness.Run("Document_HierarchyQueries", () => HierarchyQueries(root));
@@ -280,6 +286,57 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.Equal(1, GltfPicker.PickAll(model, ray).Count, "model PickAll returns its hit");
             Assert.Equal(0, GltfPicker.PickAll(actors, new Ray(Vector3.Zero, Vector3.Zero)).Count,
                 "zero ray returns an empty list");
+        }
+
+        private static void HitCycle()
+        {
+            (RuntimeModel model, RuntimeMesh mesh, RuntimeNode node) = MakeQuad();
+            var near = new GltfActor(model).Position(0f, 0f, 1f);
+            var far = new GltfActor(model).Position(0f, 0f, -1f);
+            Ray ray = DownRay(0.5f, 0.25f, 5f);
+            var hits = GltfPicker.PickAll(new List<GltfActor> { near, far }, ray);
+            Assert.Equal(2, hits.Count, "two overlapping hits");
+
+            var cycle = new GltfPickCycle(hits);
+            Assert.True(cycle.Count == 2 && cycle.Index == -1 && cycle.Current == null,
+                "new cycle has hits but no current hit");
+
+            GltfPickHit first = cycle.Next();
+            Assert.True(ReferenceEquals(first, hits[0]) && ReferenceEquals(near, first.Actor),
+                "first next returns the nearest hit");
+            Assert.Equal(0, cycle.Index, "first next sets index 0");
+            GltfPickHit second = cycle.Next();
+            Assert.True(ReferenceEquals(second, hits[1]) && ReferenceEquals(far, second.Actor),
+                "second next returns the far hit");
+            Assert.Equal(1, cycle.Index, "second next sets index 1");
+            Assert.True(ReferenceEquals(first, cycle.Next()) && cycle.Index == 0,
+                "next wraps around to the first hit");
+            Assert.True(ReferenceEquals(second, cycle.Previous()) && cycle.Index == 1,
+                "previous wraps back to the last hit");
+            Assert.True(ReferenceEquals(second, cycle.Current), "current matches the last move");
+
+            var back = new GltfPickCycle();
+            Assert.True(back.Count == 0 && back.Next() == null && back.Previous() == null,
+                "empty cycle returns null");
+            back.Reset(hits);
+            Assert.True(ReferenceEquals(second, back.Previous()) && back.Index == 1,
+                "first previous returns the last hit");
+            back.Reset(hits);
+            Assert.True(back.Count == 2 && back.Index == -1 && back.Current == null,
+                "reset clears the current hit");
+
+            hits.Clear();
+            Assert.Equal(2, cycle.Count, "cycle keeps its own copy of the hits");
+            cycle.Reset(new GltfPickHit[] { null, hits.Count > 0 ? hits[0] : first });
+            Assert.Equal(1, cycle.Count, "reset skips null hits");
+            cycle.Clear();
+            Assert.True(cycle.Count == 0 && cycle.Current == null && cycle.Next() == null,
+                "clear drops the hits");
+
+            bool threw = false;
+            try { cycle.Reset(null); }
+            catch (ArgumentNullException) { threw = true; }
+            Assert.True(threw, "reset with null hits throws");
         }
 
         private static void VertexEdgeFaceTargets()
@@ -548,6 +605,393 @@ namespace MonoGame.Motils.Gltf.Tests
                 new Viewport(0, 0, 0, 0)).Count, "empty viewport returns no region targets");
         }
 
+        private static void LassoMarquee()
+        {
+            (RuntimeModel model, RuntimeMesh mesh, RuntimeNode node) = MakeQuad();
+            var actorA = new GltfActor(model);
+            var actorB = new GltfActor(model).Position(3f, 0f, 0f);
+            var actors = new[] { actorA, actorB };
+            var onlyA = new[] { actorA };
+            var viewport = new Viewport(0, 0, 200, 200);
+            Matrix view = Matrix.CreateLookAt(new Vector3(0f, 0f, 5f), Vector3.Zero, Vector3.Up);
+            Matrix projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.PiOver4, 1f, 0.1f, 100f);
+            Vector2[] full = FullScreenPolygon();
+
+            List<GltfSelectionTarget> meshes = GltfPicker.PickLasso(actors, full, view, projection, viewport);
+            Assert.Equal(2, meshes.Count, "full screen lasso selects both actor meshes");
+            Assert.True(meshes.All(t => t.HasMesh && t.InstanceIndex == 0 && t.IsValid),
+                "lasso mesh targets are valid mesh copy targets");
+            Assert.True(ReferenceEquals(actorA, meshes[0].Actor) && ReferenceEquals(actorB, meshes[1].Actor),
+                "lasso results keep actor order");
+
+            Vector2[] left =
+            {
+                new Vector2(35f, 35f), new Vector2(160f, 35f),
+                new Vector2(160f, 165f), new Vector2(35f, 165f)
+            };
+            meshes = GltfPicker.PickLasso(actors, left, view, projection, viewport);
+            Assert.Equal(1, meshes.Count, "lasso around the left quad selects only it");
+            Assert.True(ReferenceEquals(actorA, meshes[0].Actor), "selected lasso mesh belongs to actor A");
+
+            Vector2[] away = { new Vector2(0f, 0f), new Vector2(25f, 0f), new Vector2(0f, 25f) };
+            Assert.Equal(0, GltfPicker.PickLasso(actors, away, view, projection, viewport).Count,
+                "lasso away from both quads selects nothing");
+            Assert.Equal(0, GltfPicker.PickLasso(actors, new[] { new Vector2(0f, 0f), new Vector2(200f, 200f) },
+                view, projection, viewport).Count, "lasso with fewer than three points selects nothing");
+            Assert.Equal(0, GltfPicker.PickLasso(onlyA, full, view, projection, viewport,
+                new GltfRegionOptions { TargetFilter = _ => false }).Count,
+                "target filter can reject a lasso mesh");
+
+            Vector2[] cornerLasso =
+            {
+                new Vector2(30f, 30f), new Vector2(100f, 30f), new Vector2(30f, 100f)
+            };
+            List<GltfSelectionTarget> vertices = GltfPicker.PickLasso(onlyA, cornerLasso,
+                view, projection, viewport, new GltfRegionOptions { Mode = GltfRegionMode.Vertex });
+            Assert.Equal(1, vertices.Count, "corner lasso selects one vertex");
+            Assert.True(vertices[0].HasVertex && vertices[0].VertexIndex == 3 && vertices[0].InstanceIndex == 0,
+                "corner lasso target names vertex 3 on copy 0");
+
+            Assert.True(GltfCameraMath.TryWorldToScreen(new Vector3(-1f, 1f, 0f), view, projection,
+                viewport, out Vector2 corner, out _), "quad corner projects to the screen");
+            Vector2[] boundary =
+            {
+                new Vector2(corner.X - 20f, corner.Y),
+                new Vector2(corner.X + 20f, corner.Y),
+                new Vector2(corner.X, corner.Y - 20f)
+            };
+            List<GltfSelectionTarget> boundaryVertices = GltfPicker.PickLasso(onlyA, boundary,
+                view, projection, viewport, new GltfRegionOptions { Mode = GltfRegionMode.Vertex });
+            Assert.Equal(1, boundaryVertices.Count, "a vertex on the lasso edge counts as inside");
+            Assert.Equal(3, boundaryVertices[0].VertexIndex, "boundary lasso selects the corner vertex");
+
+            // A concave U-shaped lasso with a notch at the screen center. The small mesh
+            // sits inside the notch, so its bounds overlap the convex hull but not the lasso.
+            var smallModel = new RuntimeModel("select-small");
+            var smallNode = new RuntimeNode { Name = "small" };
+            smallNode.UpdateLocalTransform();
+            smallModel.AddNode(smallNode);
+            var smallMesh = new RuntimeMesh { Name = "small", MeshNode = smallNode };
+            smallMesh.Vertices = new[]
+            {
+                Vertex(-0.2f, -0.2f, 0f), Vertex(0.2f, -0.2f, 0f),
+                Vertex(0.2f, 0.2f, 0f), Vertex(-0.2f, 0.2f, 0f)
+            };
+            smallMesh.Indices = new[] { 0, 1, 2, 0, 2, 3 };
+            smallModel.AddMesh(smallMesh);
+            smallModel.UpdateWorldTransforms();
+            var smallActor = new GltfActor(smallModel);
+
+            Vector2[] notch =
+            {
+                new Vector2(40f, 40f), new Vector2(80f, 40f), new Vector2(80f, 120f),
+                new Vector2(120f, 120f), new Vector2(120f, 40f), new Vector2(160f, 40f),
+                new Vector2(160f, 160f), new Vector2(40f, 160f)
+            };
+            Assert.Equal(0, GltfPicker.PickLasso(smallActor, notch, view, projection, viewport).Count,
+                "a concave lasso does not select a mesh inside its notch");
+            var pair = new[] { actorA, smallActor };
+            meshes = GltfPicker.PickLasso(pair, notch, view, projection, viewport);
+            Assert.Equal(1, meshes.Count, "concave lasso selects only the mesh outside its notch");
+            Assert.True(ReferenceEquals(actorA, meshes[0].Actor),
+                "concave lasso keeps actor A and skips the mesh in the notch");
+            List<GltfSelectionTarget> notchVertices = GltfPicker.PickLasso(pair, notch,
+                view, projection, viewport, new GltfRegionOptions { Mode = GltfRegionMode.Vertex });
+            Assert.Equal(4, notchVertices.Count, "concave lasso vertex mode takes the four outer quad corners");
+            Assert.True(notchVertices.All(t => ReferenceEquals(actorA, t.Actor)),
+                "concave lasso takes no vertex from the mesh inside the notch");
+
+            Assert.Equal(0, GltfPicker.PickLasso(pair, full, view, projection,
+                new Viewport(0, 0, 0, 0)).Count, "empty viewport returns no lasso targets");
+            Assert.Equal(0, GltfPicker.PickLasso(actors, full, view, projection, viewport,
+                new GltfRegionOptions { ActorFilter = a => ReferenceEquals(a, actorB) })
+                .Count(t => !ReferenceEquals(actorB, t.Actor)), "actor filter limits the lasso to actor B");
+            Assert.Equal(1, GltfPicker.PickLasso(actors, full, view, projection, viewport,
+                new GltfRegionOptions { ActorFilter = a => ReferenceEquals(a, actorB) }).Count,
+                "filtered lasso returns only actor B");
+        }
+
+        private static void BrushMarquee()
+        {
+            (RuntimeModel model, RuntimeMesh mesh, RuntimeNode node) = MakeQuad();
+            var actorA = new GltfActor(model);
+            var actorB = new GltfActor(model).Position(3f, 0f, 0f);
+            var actors = new[] { actorA, actorB };
+            var viewport = new Viewport(0, 0, 200, 200);
+            Matrix view = Matrix.CreateLookAt(new Vector3(0f, 0f, 5f), Vector3.Zero, Vector3.Up);
+            Matrix projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.PiOver4, 1f, 0.1f, 100f);
+
+            List<GltfSelectionTarget> meshes = GltfPicker.PickBrush(actorA, new Vector2(100f, 100f), 10f,
+                view, projection, viewport);
+            Assert.Equal(1, meshes.Count, "brush inside the quad bounds selects the mesh copy");
+            Assert.True(meshes[0].HasMesh && meshes[0].InstanceIndex == 0 && meshes[0].IsValid,
+                "brush mesh target is a valid copy target");
+
+            meshes = GltfPicker.PickBrush(actors, new Vector2(55f, 55f), 5f, view, projection, viewport);
+            Assert.Equal(1, meshes.Count, "brush near one corner selects only the left quad");
+            Assert.True(ReferenceEquals(actorA, meshes[0].Actor), "selected brush mesh belongs to actor A");
+
+            Assert.Equal(0, GltfPicker.PickBrush(actors, new Vector2(10f, 10f), 5f, view, projection, viewport)
+                .Count, "brush away from both quads selects nothing");
+            Assert.Equal(0, GltfPicker.PickBrush(actors, new Vector2(100f, 100f), 0f, view, projection, viewport)
+                .Count, "zero radius selects nothing");
+            Assert.Equal(0, GltfPicker.PickBrush(actors, new Vector2(100f, 100f), -5f, view, projection, viewport)
+                .Count, "negative radius selects nothing");
+            Assert.Equal(0, GltfPicker.PickBrush(actors, new Vector2(100f, 100f), 10f, view, projection,
+                new Viewport(0, 0, 0, 0)).Count, "empty viewport returns no brush targets");
+            Assert.Equal(0, GltfPicker.PickBrush(actors, new Vector2(100f, 100f), 10f, view, projection,
+                viewport, new GltfRegionOptions { TargetFilter = _ => false }).Count,
+                "target filter can reject a brush mesh");
+            Assert.Equal(1, GltfPicker.PickBrush(actors, new Vector2(100f, 100f), 80f, view, projection,
+                viewport, new GltfRegionOptions { ActorFilter = a => ReferenceEquals(a, actorA) }).Count,
+                "actor filter limits the brush to actor A");
+
+            Assert.True(GltfCameraMath.TryWorldToScreen(new Vector3(-1f, 1f, 0f), view, projection,
+                viewport, out Vector2 corner, out _), "quad corner projects to the screen");
+            List<GltfSelectionTarget> vertices = GltfPicker.PickBrush(actorA, corner, 20f, view, projection,
+                viewport, new GltfRegionOptions { Mode = GltfRegionMode.Vertex });
+            Assert.Equal(1, vertices.Count, "brush around one corner selects one vertex");
+            Assert.True(vertices[0].HasVertex && vertices[0].VertexIndex == 3 && vertices[0].InstanceIndex == 0,
+                "brush vertex target names vertex 3 on copy 0");
+
+            List<GltfSelectionTarget> boundary = GltfPicker.PickBrush(actorA,
+                new Vector2(corner.X + 10f, corner.Y), 10f, view, projection, viewport,
+                new GltfRegionOptions { Mode = GltfRegionMode.Vertex });
+            Assert.Equal(1, boundary.Count, "a vertex on the circle edge counts as inside");
+            Assert.Equal(3, boundary[0].VertexIndex, "boundary brush selects the corner vertex");
+
+            List<GltfSelectionTarget> middle = GltfPicker.PickBrush(actorA, new Vector2(100f, 100f), 40f,
+                view, projection, viewport, new GltfRegionOptions { Mode = GltfRegionMode.Vertex });
+            Assert.Equal(0, middle.Count, "brush inside the quad away from corners selects no vertex");
+
+            var smallModel = new RuntimeModel("select-small");
+            var smallNode = new RuntimeNode { Name = "small" };
+            smallNode.UpdateLocalTransform();
+            smallModel.AddNode(smallNode);
+            var smallMesh = new RuntimeMesh { Name = "small", MeshNode = smallNode };
+            smallMesh.Vertices = new[]
+            {
+                Vertex(-0.2f, -0.2f, 0f), Vertex(0.2f, -0.2f, 0f),
+                Vertex(0.2f, 0.2f, 0f), Vertex(-0.2f, 0.2f, 0f)
+            };
+            smallMesh.Indices = new[] { 0, 1, 2, 0, 2, 3 };
+            smallModel.AddMesh(smallMesh);
+            smallModel.UpdateWorldTransforms();
+            var smallActor = new GltfActor(smallModel);
+            var vertexOptions = new GltfRegionOptions { Mode = GltfRegionMode.Vertex };
+            Assert.Equal(0, GltfPicker.PickBrush(smallActor, new Vector2(100f, 100f), 5f, view, projection,
+                viewport, vertexOptions).Count, "small brush misses the small quad corners");
+            Assert.Equal(4, GltfPicker.PickBrush(smallActor, new Vector2(100f, 100f), 15f, view, projection,
+                viewport, vertexOptions).Count, "larger brush takes all four small quad corners");
+
+            var selection = new GltfSelection();
+            selection.AddRange(GltfPicker.PickBrush(actorA, corner, 20f, view, projection, viewport,
+                vertexOptions));
+            selection.AddRange(GltfPicker.PickBrush(actorA, new Vector2(100f, 100f), 80f, view, projection,
+                viewport, vertexOptions));
+            Assert.Equal(4, selection.Count, "paint strokes add vertices and skip duplicates");
+        }
+
+        private static Vector2[] FullScreenPolygon()
+        {
+            return new[]
+            {
+                new Vector2(0f, 0f), new Vector2(200f, 0f),
+                new Vector2(200f, 200f), new Vector2(0f, 200f)
+            };
+        }
+
+        private static void AssertBoxClose(BoundingBox box, Vector3 min, Vector3 max, string name)
+        {
+            Assert.True(Vector3.Distance(box.Min, min) < 1e-3f, name + " min corner");
+            Assert.True(Vector3.Distance(box.Max, max) < 1e-3f, name + " max corner");
+        }
+
+        private static void Locks()
+        {
+            (RuntimeModel model, RuntimeMesh mesh, RuntimeNode node) = MakeQuad();
+            var actor = new GltfActor(model);
+            GltfSelectionTarget actorTarget = GltfSelectionTarget.FromActor(actor);
+            GltfSelectionTarget nodeTarget = GltfSelectionTarget.FromNode(actor, node);
+            GltfSelectionTarget meshTarget = GltfSelectionTarget.FromMesh(actor, mesh, 0);
+            var selection = new GltfSelection();
+            selection.Select(actorTarget);
+            selection.Add(nodeTarget);
+            selection.Add(meshTarget);
+
+            Assert.True(!selection.IsLocked(nodeTarget), "new target is not locked");
+            selection.Lock(nodeTarget);
+            Assert.True(selection.IsLocked(nodeTarget), "locked target reports locked");
+            Assert.Equal(1, selection.LockedCount, "one locked target");
+            selection.Lock(nodeTarget);
+            selection.Lock(GltfSelectionTarget.FromNode(actor, node));
+            Assert.Equal(1, selection.LockedCount, "duplicate lock is ignored, also for a fresh target");
+            Assert.True(selection.IsLocked(GltfSelectionTarget.FromNode(actor, node)),
+                "a fresh target for the same node reports locked");
+
+            Assert.True(!selection.Remove(nodeTarget), "locked target cannot be removed");
+            Assert.True(selection.Contains(nodeTarget), "locked target stays selected");
+            Assert.True(selection.Toggle(nodeTarget) && selection.Contains(nodeTarget),
+                "toggle keeps a locked target selected");
+            selection.Invert(new[] { nodeTarget, actorTarget });
+            Assert.True(selection.Contains(nodeTarget), "invert keeps a locked target selected");
+            Assert.True(!selection.Contains(actorTarget), "invert removes an unlocked target");
+            Assert.True(selection.Contains(meshTarget), "invert leaves targets not in the candidate list");
+
+            selection.Clear();
+            Assert.Equal(1, selection.Count, "clear removes unlocked targets only");
+            Assert.True(selection.Contains(nodeTarget), "clear keeps the locked target");
+            Assert.True(ReferenceEquals(nodeTarget, selection.Active), "kept locked target becomes active");
+
+            GltfSelectionTarget vertexTarget = GltfSelectionTarget.FromVertex(actor, mesh, 3, 0);
+            selection.Lock(vertexTarget);
+            Assert.True(selection.Contains(vertexTarget), "locking an unselected target adds it");
+            Assert.Equal(2, selection.Count, "locked target was added to the selection");
+            Assert.Equal(2, selection.LockedCount, "two locked targets");
+
+            Assert.True(selection.Unlock(nodeTarget), "unlock reports the removed lock");
+            Assert.True(!selection.Unlock(nodeTarget), "second unlock reports no lock");
+            Assert.True(!selection.IsLocked(nodeTarget), "unlocked target is not locked");
+            Assert.True(selection.Remove(nodeTarget), "unlocked target can be removed");
+
+            selection.ClearLocks();
+            Assert.Equal(0, selection.LockedCount, "clear locks drops every lock");
+            Assert.True(selection.Contains(vertexTarget), "clear locks keeps targets selected");
+            selection.Clear();
+            Assert.True(!selection.HasSelection && selection.Active == null, "clear now removes everything");
+
+            selection.Select(actorTarget);
+            selection.Lock(actorTarget);
+            selection.Select(nodeTarget);
+            Assert.Equal(0, selection.LockedCount, "select clears locks");
+            Assert.Equal(1, selection.Count, "select replaces the selection");
+
+            var stale = new GltfSelection();
+            stale.Select(vertexTarget);
+            stale.Lock(vertexTarget);
+            mesh.Vertices = new[] { Vertex(-1f, -1f, 0f), Vertex(1f, -1f, 0f), Vertex(1f, 1f, 0f) };
+            stale.Add(GltfSelectionTarget.FromVertex(actor, mesh, 2, 0));
+            Assert.Equal(1, stale.Prune(), "prune removes the locked invalid vertex target");
+            Assert.Equal(0, stale.LockedCount, "prune drops the lock of an invalid target");
+
+            // Remap keeps locks on targets that resolve on the reloaded actor.
+            (RuntimeModel oldModel, RuntimeMesh oldMesh, RuntimeNode oldNode) = MakeQuad();
+            oldMesh.DocumentNodeEditId = 7;
+            oldMesh.DocumentMeshEditId = 5;
+            var oldActor = new GltfActor(oldModel);
+            (RuntimeModel newModel, RuntimeMesh newMesh, RuntimeNode newNode) = MakeQuad();
+            newMesh.DocumentNodeEditId = 7;
+            newMesh.DocumentMeshEditId = 5;
+            var newActor = new GltfActor(newModel);
+
+            var remapSelection = new GltfSelection();
+            GltfSelectionTarget oldVertex = GltfSelectionTarget.FromVertex(oldActor, oldMesh, 1, 0);
+            GltfSelectionTarget oldActorTarget = GltfSelectionTarget.FromActor(oldActor);
+            remapSelection.Select(oldVertex);
+            remapSelection.Add(oldActorTarget);
+            remapSelection.Lock(oldVertex);
+            remapSelection.Lock(oldActorTarget);
+            Assert.Equal(2, remapSelection.Remap(oldActor, newActor), "both locked targets remap");
+            Assert.Equal(2, remapSelection.LockedCount, "locks follow the remapped targets");
+            Assert.True(remapSelection.Targets.All(t => ReferenceEquals(newActor, t.Actor) ||
+                ReferenceEquals(newModel, t.Model)), "remapped targets use the new actor and model");
+            Assert.True(remapSelection.LockedTargets.Any(t => t.HasVertex && t.VertexIndex == 1 &&
+                ReferenceEquals(newMesh, t.Mesh) && ReferenceEquals(newActor, t.Actor)),
+                "vertex lock points at the new mesh");
+
+            var lost = new GltfSelection();
+            lost.Select(oldVertex);
+            lost.Lock(oldVertex);
+            lost.Remap(oldActor, new GltfActor(new RuntimeModel("empty")));
+            Assert.Equal(0, lost.Count, "unresolved locked target is dropped");
+            Assert.Equal(0, lost.LockedCount, "unresolved lock is dropped");
+        }
+
+        private static void SelectionBounds()
+        {
+            (RuntimeModel model, RuntimeMesh mesh, RuntimeNode node) = MakeQuad();
+            var actorA = new GltfActor(model).Position(2f, 0f, 0f);
+            var actorB = new GltfActor(model).Position(-2f, 0f, 0f);
+
+            Assert.True(GltfInspection.TryGetSelectionBounds(GltfSelectionTarget.FromActor(actorA),
+                out BoundingBox actorBox), "actor target has bounds");
+            AssertBoxClose(actorBox, new Vector3(1f, -1f, 0f), new Vector3(3f, 1f, 0f), "actor bounds");
+
+            Assert.True(GltfInspection.TryGetSelectionBounds(GltfSelectionTarget.FromNode(actorA, node),
+                out BoundingBox nodeBox), "node target has bounds");
+            AssertBoxClose(nodeBox, new Vector3(1f, -1f, 0f), new Vector3(3f, 1f, 0f), "node bounds");
+
+            Assert.True(GltfInspection.TryGetSelectionBounds(GltfSelectionTarget.FromMesh(actorA, mesh, 0),
+                out BoundingBox copy0Box), "mesh copy 0 has bounds");
+            AssertBoxClose(copy0Box, new Vector3(1f, -1f, 0f), new Vector3(3f, 1f, 0f), "mesh copy 0 bounds");
+
+            mesh.InstanceCount = 2;
+            mesh.InstanceSpacing = new Vector3(4f, 0f, 0f);
+            Assert.True(GltfInspection.TryGetSelectionBounds(GltfSelectionTarget.FromMesh(actorA, mesh, 1),
+                out BoundingBox copy1Box), "mesh copy 1 has bounds");
+            AssertBoxClose(copy1Box, new Vector3(5f, -1f, 0f), new Vector3(7f, 1f, 0f), "mesh copy 1 bounds");
+            Assert.True(GltfInspection.TryGetSelectionBounds(GltfSelectionTarget.FromMesh(actorA, mesh),
+                out BoundingBox allCopiesBox), "all mesh copies have bounds");
+            AssertBoxClose(allCopiesBox, new Vector3(1f, -1f, 0f), new Vector3(7f, 1f, 0f),
+                "all mesh copies bounds");
+            mesh.InstanceCount = 1;
+            mesh.InstanceSpacing = Vector3.Zero;
+
+            GltfSelectionTarget vertex = GltfSelectionTarget.FromVertex(actorA, mesh, 2, 0);
+            Assert.True(GltfInspection.TryGetSelectionBounds(vertex, out BoundingBox vertexBox),
+                "vertex target has bounds");
+            AssertBoxClose(vertexBox, new Vector3(3f, 1f, 0f), new Vector3(3f, 1f, 0f), "vertex bounds");
+
+            GltfSelectionTarget edge = GltfSelectionTarget.FromEdge(actorA, mesh, 0, 1, 0);
+            Assert.True(GltfInspection.TryGetSelectionBounds(edge, out BoundingBox edgeBox),
+                "edge target has bounds");
+            AssertBoxClose(edgeBox, new Vector3(1f, -1f, 0f), new Vector3(3f, -1f, 0f), "edge bounds");
+
+            GltfPickHit hit = GltfPicker.Pick(actorA, DownRay(2.5f, 0.25f));
+            Assert.NotNull(hit, "quad hit for face bounds");
+            GltfSelectionTarget face = GltfSelectionTarget.FromHit(hit, triangle: true);
+            Assert.True(GltfInspection.TryGetSelectionBounds(face, out BoundingBox faceBox),
+                "triangle target has bounds");
+            AssertBoxClose(faceBox, new Vector3(1f, -1f, 0f), new Vector3(3f, 1f, 0f), "triangle bounds");
+
+            Assert.True(GltfInspection.TryGetSelectionBounds(GltfSelectionTarget.FromModel(model),
+                out BoundingBox modelBox), "model target has bounds");
+            AssertBoxClose(modelBox, new Vector3(-1f, -1f, 0f), new Vector3(1f, 1f, 0f), "model bounds");
+
+            var selection = new GltfSelection();
+            Assert.True(!GltfInspection.TryGetSelectionBounds(selection, out _),
+                "empty selection has no bounds");
+            selection.Add(GltfSelectionTarget.FromActor(actorA));
+            selection.Add(GltfSelectionTarget.FromActor(actorB));
+            Assert.True(GltfInspection.TryGetSelectionBounds(selection, out BoundingBox unionBox),
+                "selection with two actors has bounds");
+            AssertBoxClose(unionBox, new Vector3(-3f, -1f, 0f), new Vector3(3f, 1f, 0f), "selection union bounds");
+            Assert.True(Vector3.Distance(unionBox.Min, unionBox.Max) > 0f, "selection bounds have size");
+
+            var pointNode = new RuntimeNode { Name = "point" };
+            pointNode.UpdateLocalTransform();
+            model.AddNode(pointNode);
+            model.UpdateWorldTransforms();
+            Assert.True(GltfInspection.TryGetSelectionBounds(GltfSelectionTarget.FromNode(actorB, pointNode),
+                out BoundingBox pointBox), "node without mesh has a point box at its origin");
+            AssertBoxClose(pointBox, new Vector3(-2f, 0f, 0f), new Vector3(-2f, 0f, 0f),
+                "empty node bounds");
+
+            mesh.Vertices = new[] { Vertex(-1f, -1f, 0f), Vertex(1f, -1f, 0f) };
+            mesh.Indices = new[] { 0, 1, 0 };
+            Assert.True(!GltfInspection.TryGetSelectionBounds(vertex, out _),
+                "invalid vertex target has no bounds");
+            Assert.True(!GltfInspection.TryGetSelectionBounds(GltfSelectionTarget.FromModel(new RuntimeModel("empty")),
+                out _), "empty model has no bounds");
+            selection.Clear();
+            selection.Add(vertex);
+            selection.Add(GltfSelectionTarget.FromActor(actorA));
+            Assert.True(GltfInspection.TryGetSelectionBounds(selection, out BoundingBox validBox),
+                "selection bounds skip an invalid target");
+            AssertBoxClose(validBox, new Vector3(1f, -1f, 0f), new Vector3(3f, -1f, 0f),
+                "selection bounds use the valid actor only");
+        }
+
         private static void RemapAcrossReload(string root)
         {
             string path = RigPath(root);
@@ -600,6 +1044,82 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.Equal(0, lostCount, "unresolvable target is not remapped");
             Assert.Equal(0, lost.Count, "unresolvable target is dropped");
             Assert.True(lost.Active == null, "dropped active target becomes null");
+        }
+
+        private static void GroupedElements()
+        {
+            (RuntimeModel model, RuntimeMesh mesh, RuntimeNode node) = MakeQuad();
+            mesh.InstanceCount = 2;
+            mesh.InstanceSpacing = new Vector3(4f, 0f, 0f);
+            var actor = new GltfActor(model);
+
+            Assert.True(new GltfSelectionEdge(2, 1) == new GltfSelectionEdge(1, 2),
+                "edge endpoints are normalized low to high");
+            Assert.Equal(1, new GltfSelectionEdge(2, 1).VertexA, "low endpoint is stored first");
+            Assert.True(new GltfSelectionEdge(0, 1) != new GltfSelectionEdge(0, 2),
+                "different edges are not equal");
+
+            var selection = new GltfSelection();
+            selection.Select(GltfSelectionTarget.FromVertex(actor, mesh, 3, 0));
+            selection.Add(GltfSelectionTarget.FromVertex(actor, mesh, 0, 0));
+            selection.Add(GltfSelectionTarget.FromVertex(actor, mesh, 3, 0));
+            selection.Add(GltfSelectionTarget.FromEdge(actor, mesh, 2, 1, 0));
+            selection.Add(GltfSelectionTarget.FromEdge(actor, mesh, 1, 2, 0));
+            GltfPickHit hit = GltfPicker.Pick(actor, DownRay(-0.5f, 0.25f));
+            Assert.NotNull(hit, "quad is hit");
+            Assert.Equal(1, hit.TriangleIndex, "hit is triangle 1");
+            selection.Add(GltfSelectionTarget.FromHit(hit, triangle: true));
+            selection.Add(GltfSelectionTarget.FromVertex(actor, mesh, 1, 1));
+            selection.Add(GltfSelectionTarget.FromActor(actor));
+            selection.Add(GltfSelectionTarget.FromNode(actor, node));
+            selection.Add(GltfSelectionTarget.FromModel(model));
+
+            IReadOnlyList<GltfSelectionGroup> groups = selection.GetGroups();
+            Assert.Equal(2, groups.Count, "targets group into two mesh copies; actor, node and model targets are skipped");
+
+            GltfSelectionGroup copy0 = groups[0];
+            Assert.True(ReferenceEquals(actor, copy0.Actor) && ReferenceEquals(mesh, copy0.Mesh),
+                "first group names the actor and mesh");
+            Assert.Equal(0, copy0.InstanceIndex, "first group is copy 0");
+            Assert.True(!copy0.WholeMesh, "element targets do not cover the whole mesh");
+            Assert.Equal(2, copy0.Vertices.Count, "duplicate vertex targets are merged");
+            Assert.Equal(0, copy0.Vertices[0], "vertices are sorted");
+            Assert.Equal(3, copy0.Vertices[1], "second vertex is the highest index");
+            Assert.Equal(1, copy0.Edges.Count, "reversed edge targets are merged");
+            Assert.Equal(1, copy0.Edges[0].VertexA, "edge low endpoint");
+            Assert.Equal(2, copy0.Edges[0].VertexB, "edge high endpoint");
+            Assert.Equal(1, copy0.Triangles.Count, "one triangle target");
+            Assert.Equal(1, copy0.Triangles[0], "triangle index is kept");
+            Assert.Equal(4, copy0.ElementCount, "element count adds vertices, edges and triangles");
+
+            GltfSelectionGroup copy1 = groups[1];
+            Assert.Equal(1, copy1.InstanceIndex, "second group is copy 1");
+            Assert.True(!copy1.WholeMesh, "vertex target does not cover the whole mesh");
+            Assert.Equal(1, copy1.Vertices.Count, "copy 1 has its own vertex list");
+            Assert.Equal(1, copy1.Vertices[0], "copy 1 vertex index");
+            Assert.True(copy1.Edges.Count == 0 && copy1.Triangles.Count == 0, "copy 1 has no edges or triangles");
+
+            var whole = new GltfSelection();
+            whole.Select(GltfSelectionTarget.FromMesh(actor, mesh, 1));
+            IReadOnlyList<GltfSelectionGroup> wholeGroups = whole.GetGroups();
+            Assert.Equal(1, wholeGroups.Count, "mesh target makes one group");
+            Assert.True(wholeGroups[0].WholeMesh, "mesh target covers the whole mesh copy");
+            Assert.Equal(0, wholeGroups[0].ElementCount, "whole mesh adds no element indices");
+
+            var actorOnly = new GltfSelection();
+            actorOnly.Select(GltfSelectionTarget.FromActor(actor));
+            Assert.Equal(0, actorOnly.GetGroups().Count, "actor target has no mesh group");
+
+            var stale = new GltfSelection();
+            stale.Select(GltfSelectionTarget.FromVertex(actor, mesh, 3, 0));
+            stale.Add(GltfSelectionTarget.FromMesh(actor, mesh, 0));
+            mesh.Vertices = new[] { Vertex(-1f, -1f, 0f), Vertex(1f, -1f, 0f), Vertex(1f, 1f, 0f) };
+            stale.Add(GltfSelectionTarget.FromVertex(actor, mesh, 2, 0));
+            IReadOnlyList<GltfSelectionGroup> pruned = stale.GetGroups();
+            Assert.Equal(1, pruned.Count, "invalid targets are skipped");
+            Assert.Equal(1, pruned[0].Vertices.Count, "only the valid vertex is listed");
+            Assert.Equal(2, pruned[0].Vertices[0], "valid vertex index is kept");
+            Assert.True(pruned[0].WholeMesh, "valid whole mesh target is kept");
         }
 
         private static void MultiHighlight()
