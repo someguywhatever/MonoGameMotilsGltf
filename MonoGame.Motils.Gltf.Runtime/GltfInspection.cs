@@ -464,5 +464,90 @@ namespace MonoGame.Motils.Gltf.Runtime
             AddObjectBounds(lines, actor.Model, actor.World, options.SelectionColor);
             return lines;
         }
+
+        // Highlight for one selection target: actor or model bounds, one node's meshes,
+        // a mesh copy, or one triangle outline.
+        public static List<GltfDebugLine> BuildSelection(GltfSelectionTarget target,
+            GltfInspectionOptions options = null)
+        {
+            var lines = new List<GltfDebugLine>();
+            if (target == null) return lines;
+
+            options ??= new GltfInspectionOptions();
+            Matrix actorWorld = target.Actor?.World ?? Matrix.Identity;
+
+            if (target.Mesh != null)
+            {
+                int copy = target.InstanceIndex >= 0 ? target.InstanceIndex : -1;
+                if (target.TriangleIndex >= 0 &&
+                    AddTriangleOutline(lines, target.Mesh, actorWorld, target.InstanceIndex,
+                        target.TriangleIndex, options.SelectionColor))
+                    return lines;
+
+                AddMeshBounds(lines, target.Mesh, actorWorld, options.SelectionColor, copy);
+                AddWireframe(lines, target.Mesh, actorWorld, options.SelectionColor, copy);
+                return lines;
+            }
+
+            if (target.Node != null && target.Model != null)
+            {
+                bool addedMesh = false;
+                foreach (RuntimeMesh mesh in target.Model.Meshes)
+                {
+                    if (mesh == null || !ReferenceEquals(mesh.MeshNode, target.Node)) continue;
+                    AddMeshBounds(lines, mesh, actorWorld, options.SelectionColor);
+                    AddWireframe(lines, mesh, actorWorld, options.SelectionColor);
+                    addedMesh = true;
+                }
+
+                if (!addedMesh)
+                {
+                    Vector3 origin = Vector3.Transform(target.Node.WorldTransform.Translation, actorWorld);
+                    AddCross(lines, origin, options.JointSize, options.SelectionColor);
+                }
+                return lines;
+            }
+
+            if (target.Model != null)
+                AddObjectBounds(lines, target.Model, actorWorld, options.SelectionColor);
+            return lines;
+        }
+
+        // Highlight for every target in a selection.
+        public static List<GltfDebugLine> BuildSelection(GltfSelection selection,
+            GltfInspectionOptions options = null)
+        {
+            var lines = new List<GltfDebugLine>();
+            if (selection == null) return lines;
+            options ??= new GltfInspectionOptions();
+            IReadOnlyList<GltfSelectionTarget> targets = selection.Targets;
+            for (int i = 0; i < targets.Count; i++)
+                lines.AddRange(BuildSelection(targets[i], options));
+            return lines;
+        }
+
+        private static bool AddTriangleOutline(List<GltfDebugLine> lines, RuntimeMesh mesh, Matrix world,
+            int copy, int triangleIndex, Color color)
+        {
+            if (mesh?.Vertices == null || mesh.Indices == null) return false;
+            int at = triangleIndex * 3;
+            if (triangleIndex < 0 || at + 2 >= mesh.Indices.Length) return false;
+
+            int a = mesh.Indices[at];
+            int b = mesh.Indices[at + 1];
+            int c = mesh.Indices[at + 2];
+            int count = mesh.Vertices.Length;
+            if (a < 0 || b < 0 || c < 0 || a >= count || b >= count || c >= count) return false;
+
+            Matrix copyWorld = MeshCopyWorld(mesh, world, Math.Max(0, copy));
+            bool skinned = mesh.IsSkinned;
+            Vector3 pa = VertexWorld(mesh, mesh.Vertices[a], copyWorld, skinned);
+            Vector3 pb = VertexWorld(mesh, mesh.Vertices[b], copyWorld, skinned);
+            Vector3 pc = VertexWorld(mesh, mesh.Vertices[c], copyWorld, skinned);
+            lines.Add(new GltfDebugLine(pa, pb, color));
+            lines.Add(new GltfDebugLine(pb, pc, color));
+            lines.Add(new GltfDebugLine(pc, pa, color));
+            return true;
+        }
     }
 }

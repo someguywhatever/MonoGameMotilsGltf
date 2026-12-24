@@ -253,6 +253,8 @@ namespace MonoGame.Motils.Gltf.Runtime
                 var node = new RuntimeNode
                 {
                     Name = source.Name ?? $"Node_{i}",
+                    DocumentNodeId = source.DocumentNodeId,
+                    DocumentNodeEditId = source.DocumentNodeEditId,
                     MeshIndex = source.MeshIndex,
                     SkinIndex = source.SkinIndex,
                     LocalTransform = RuntimeModel.ToXna(source.LocalTransform),
@@ -360,6 +362,9 @@ namespace MonoGame.Motils.Gltf.Runtime
                     DocumentNodeId = source.DocumentNodeId,
                     DocumentMeshId = source.DocumentMeshId,
                     DocumentPrimitiveId = source.DocumentPrimitiveId,
+                    DocumentNodeEditId = source.DocumentNodeEditId,
+                    DocumentMeshEditId = source.DocumentMeshEditId,
+                    DocumentPrimitiveEditId = source.DocumentPrimitiveEditId,
                     HasDeclaredNormals = source.HasDeclaredNormals,
                     HasTexCoord0 = source.HasTexCoord0,
                     HasTexCoord1 = source.HasTexCoord1,

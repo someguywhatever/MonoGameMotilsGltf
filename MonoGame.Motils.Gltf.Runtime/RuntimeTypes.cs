@@ -77,6 +77,10 @@ namespace MonoGame.Motils.Gltf.Runtime
     {
         public string Name { get; set; }
         public int Index { get; set; }
+
+        // Document identity copied from Core. -1 for hand-built nodes.
+        public int DocumentNodeId { get; set; } = -1;
+        public int DocumentNodeEditId { get; set; } = -1;
         public RuntimeNode Parent { get; set; }
         public List<RuntimeNode> Children { get; set; } = new List<RuntimeNode>();
 
@@ -249,6 +253,12 @@ namespace MonoGame.Motils.Gltf.Runtime
         public int DocumentNodeId { get; set; } = -1;
         public int DocumentMeshId { get; set; } = -1;
         public int DocumentPrimitiveId { get; set; } = -1;
+
+        // Persistent editor identities. They survive save and reload, so a selection
+        // can be mapped onto a reloaded model.
+        public int DocumentNodeEditId { get; set; } = -1;
+        public int DocumentMeshEditId { get; set; } = -1;
+        public int DocumentPrimitiveEditId { get; set; } = -1;
 
         public List<RuntimeMorphTarget> MorphTargets { get; set; }
         public float[] MorphWeights { get; set; }

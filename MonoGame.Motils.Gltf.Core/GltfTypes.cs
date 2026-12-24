@@ -60,6 +60,12 @@ namespace MonoGame.Motils.Gltf.Core
     {
         public string Name { get; set; }
         public int Index { get; set; }
+
+        // Document wrapper identity and persistent editor identity. -1 for nodes made
+        // outside a document.
+        public int DocumentNodeId { get; set; } = -1;
+        public int DocumentNodeEditId { get; set; } = -1;
+
         public int ParentIndex { get; set; } = -1;
         public List<int> Children { get; set; } = new List<int>();
 
@@ -141,6 +147,9 @@ namespace MonoGame.Motils.Gltf.Core
         public int DocumentNodeId { get; set; } = -1;
         public int DocumentMeshId { get; set; } = -1;
         public int DocumentPrimitiveId { get; set; } = -1;
+        public int DocumentNodeEditId { get; set; } = -1;
+        public int DocumentMeshEditId { get; set; } = -1;
+        public int DocumentPrimitiveEditId { get; set; } = -1;
     }
 
     // KHR_materials_variants mapping on a primitive.

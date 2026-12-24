@@ -490,6 +490,73 @@ the Runtime itself:
   blocks draw, and a null texture is not ready. Tests: 153 passed, 0 failed,
   0 known gaps.
 
+## Selection and pick detail result (first slice)
+
+Advanced geometry/skinning expansion (extra UV sets, more than four bone weights,
+morph tangents, non-triangle primitives) is deliberately off the task list. A model
+that needs it can bring the topic back for a cost/benefit check.
+
+Pick details:
+
+- `GltfPickHit` now reports `MeshName`, `NodeName`, `NodeIndex`, `MaterialIndex`,
+  `MaterialName`, `TechniqueName`, `IsSkinned`, `BoneCount`, `Bones`, `ActorName`,
+  `HasTriangle`, `Barycentric`, `Uv`, `VertexIndexA/B/C` and the persistent document
+  edit ids `DocumentNodeEditId`, `DocumentMeshEditId`, `DocumentPrimitiveEditId`.
+  A bounds-only hit leaves the triangle fields zero/-1 and still reports mesh, node,
+  material and bones.
+- Exact hits fill barycentric weights (X = vertex A, Y = vertex B, Z = vertex C),
+  interpolated UV0 from the first UV set, and the three triangle vertex indices.
+- `GltfNode` and `GltfMesh` carry the document node/mesh/primitive EditIds into
+  `RuntimeNode` and `RuntimeMesh`, so a selection can find the same objects after a
+  reload.
+
+Selection helper (`GltfSelection.cs`):
+
+- `GltfSelectionTarget` names a whole actor/model, a node, a mesh copy or one
+  triangle. Factories: `FromActor`, `FromModel`, `FromHitActor`, `FromNode`,
+  `FromMesh`, `FromHit(hit[, triangle])`. `MatchesHit(hit)` tests membership.
+- `GltfSelection` stores an ordered target list and a separate `Active` target.
+  `Select`, `Add`, `Remove`, `Toggle`, `SetActive`, `Clear`, `Contains`,
+  `IsSelected(hit)`, `Invert(candidates)` and `Remap(oldActor, newActor)` exist.
+  `SetActive` adds an unselected target. Removing the active target moves active to
+  the last remaining target or null. `Remap` uses EditIds to map targets onto a
+  reloaded actor and drops targets that cannot be resolved. Selection state and
+  input behavior stay in the application.
+- Highlight helpers: `GltfInspection.BuildSelection(GltfSelectionTarget)` draws
+  actor/model bounds, node meshes, mesh bounds plus wireframe, or a three-edge
+  triangle outline. `BuildSelection(GltfSelection)` combines every target.
+  `GltfDebugOverlay.Add(selection)` and `Add(target)` queue those lines.
+- Core hierarchy queries: `GltfDocument.GetChildren`, `GetAncestors`,
+  `GetDescendants`, `GetSubtree` and `GetSiblings`. Unknown ids throw
+  `ArgumentException`.
+
+Pick helpers:
+
+- `GltfPickOptions.HitFilter` is a per-hit filter. `Pick` keeps testing other
+  candidates when the nearest hit is rejected. `PickAll` returns every hit under a
+  ray or screen pixel, sorted nearest first. PickAll overloads cover runtime, actor
+  list, actor, model and placed model. Bounds-only PickAll returns one box hit per
+  mesh copy. `GltfTriangleTree` has an internal all-hit traversal for this.
+
+Checked by 7 new CPU tests: pick details on the skinned rig (names, material, bones,
+EditIds, barycentric sum, UV interpolation, bounds hit), selection state and active
+target rules, pick identity across actor/node/mesh/triangle/copy levels, PickAll
+ordering and hit filtering, remap across a reload and dropping unresolved targets,
+multi-target highlights and triangle outline, and document hierarchy queries.
+Tests: 160 passed, 0 failed, 0 known gaps.
+
+Limits of the first slice:
+
+- Vertex, edge and face selection, region/marquee selection, lasso, paint, selection
+  locking and property queries are not added. Barycentric and vertex indices give the
+  app the data needed for face picking later.
+- Multi-selection highlight lines are CPU-tested only; no GPU proof run has drawn
+  them yet. The overlay text pass is still not GPU-checked.
+- `Remap` maps actor and model targets to a new actor; it does not keep app-side
+  history or undo. Hand-built models without EditIds use a mesh index/name fallback.
+- There is no built-in overlap cycling cursor; apps call `PickAll` and move through
+  the sorted hits.
+
 ## Phase 7 result
 
 Geometry helpers (`GltfGeometryEdit.cs`):

@@ -448,6 +448,65 @@ namespace MonoGame.Motils.Gltf.Core
             return _nodes.Count(n => n.Mesh == mesh);
         }
 
+        // ---- hierarchy queries ---------------------------------------------------------------
+
+        // Direct children of a node in document order.
+        public IReadOnlyList<GltfDocumentNode> GetChildren(int nodeId)
+        {
+            return NodeOrThrow(nodeId).ChildList.ToList();
+        }
+
+        // Parent, grandparent and so on, nearest first.
+        public IReadOnlyList<GltfDocumentNode> GetAncestors(int nodeId)
+        {
+            var result = new List<GltfDocumentNode>();
+            for (GltfDocumentNode node = NodeOrThrow(nodeId).Parent; node != null; node = node.Parent)
+                result.Add(node);
+            return result;
+        }
+
+        // Every descendant of a node, depth first, excluding the node itself.
+        public IReadOnlyList<GltfDocumentNode> GetDescendants(int nodeId)
+        {
+            var result = new List<GltfDocumentNode>();
+            CollectDescendants(NodeOrThrow(nodeId), result);
+            return result;
+        }
+
+        // The node and every descendant.
+        public IReadOnlyList<GltfDocumentNode> GetSubtree(int nodeId)
+        {
+            GltfDocumentNode node = NodeOrThrow(nodeId);
+            var result = new List<GltfDocumentNode> { node };
+            CollectDescendants(node, result);
+            return result;
+        }
+
+        // Other nodes with the same parent. Scene roots are siblings of each other.
+        public IReadOnlyList<GltfDocumentNode> GetSiblings(int nodeId)
+        {
+            GltfDocumentNode node = NodeOrThrow(nodeId);
+            if (node.Parent == null)
+                return _sceneRoots.Where(root => !ReferenceEquals(root, node)).ToList();
+            return node.Parent.ChildList.Where(sibling => !ReferenceEquals(sibling, node)).ToList();
+        }
+
+        private GltfDocumentNode NodeOrThrow(int nodeId)
+        {
+            GltfDocumentNode node = FindNode(nodeId);
+            if (node == null) throw new ArgumentException($"No node with id {nodeId}.", nameof(nodeId));
+            return node;
+        }
+
+        private static void CollectDescendants(GltfDocumentNode node, List<GltfDocumentNode> result)
+        {
+            foreach (GltfDocumentNode child in node.ChildList)
+            {
+                result.Add(child);
+                CollectDescendants(child, result);
+            }
+        }
+
         // ---- node operations ---------------------------------------------------------------
 
         public GltfDocumentNode AddNode(string name = null, int? parentId = null)
@@ -1177,6 +1236,8 @@ namespace MonoGame.Motils.Gltf.Core
             for (int i = 0; i < _nodes.Count; i++)
             {
                 _nodes[i].Node.Index = i;
+                _nodes[i].Node.DocumentNodeId = _nodes[i].Id;
+                _nodes[i].Node.DocumentNodeEditId = _nodes[i].EditId;
                 Model.Nodes.Add(_nodes[i].Node);
             }
 
@@ -1281,7 +1342,10 @@ namespace MonoGame.Motils.Gltf.Core
                 InstanceTransforms = node?.InstanceTransforms != null ? new List<Matrix>(node.InstanceTransforms) : null,
                 DocumentNodeId = node?.Id ?? -1,
                 DocumentMeshId = docMesh.Id,
-                DocumentPrimitiveId = primitive.Id
+                DocumentPrimitiveId = primitive.Id,
+                DocumentNodeEditId = node?.EditId ?? -1,
+                DocumentMeshEditId = docMesh.EditId,
+                DocumentPrimitiveEditId = primitive.EditId
             };
         }
 

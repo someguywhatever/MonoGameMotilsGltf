@@ -153,6 +153,14 @@ namespace MonoGame.Motils.Gltf.Runtime
             }
         }
 
+        // One triangle hit returned by RaycastAll. TriangleIndex is the triangle number
+        // (index / 3), the same value GltfPickHit.TriangleIndex carries.
+        internal struct TriangleHit
+        {
+            public int TriangleIndex;
+            public float Distance;
+        }
+
         // Finds the nearest triangle hit along a ray. triangleIndex is the triangle
         // number (index / 3), the same value GltfPickHit.TriangleIndex carries.
         public bool Raycast(Ray ray, out int triangleIndex, out float distance, float maxDistance = float.MaxValue)
@@ -168,6 +176,41 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             distance = best;
             return true;
+        }
+
+        // Collects every triangle hit along a ray up to maxDistance. Results are not
+        // sorted; the caller sorts by distance. Reuses the caller's list.
+        internal void RaycastAll(Ray ray, List<TriangleHit> results, float maxDistance = float.MaxValue)
+        {
+            results.Clear();
+            if (_root < 0) return;
+            VisitAll(_root, ray, results, maxDistance);
+        }
+
+        private void VisitAll(int nodeIndex, Ray ray, List<TriangleHit> results, float maxDistance)
+        {
+            Node node = _nodes[nodeIndex];
+            float? entry = ray.Intersects(node.Bounds);
+            if (!entry.HasValue || entry.Value > maxDistance) return;
+
+            if (node.Count > 0)
+            {
+                for (int i = node.Start; i < node.Start + node.Count; i++)
+                {
+                    int tri = _order[i];
+                    int ia = _indices[tri * 3];
+                    int ib = _indices[tri * 3 + 1];
+                    int ic = _indices[tri * 3 + 2];
+                    if (!GltfPicker.RayHitsTriangle(ray, _positions[ia], _positions[ib], _positions[ic], out float t))
+                        continue;
+                    if (t > maxDistance) continue;
+                    results.Add(new TriangleHit { TriangleIndex = tri, Distance = t });
+                }
+                return;
+            }
+
+            VisitAll(node.Left, ray, results, maxDistance);
+            VisitAll(node.Right, ray, results, maxDistance);
         }
 
         private void Visit(int nodeIndex, Ray ray, ref float best, ref int bestTriangle, ref bool hit)

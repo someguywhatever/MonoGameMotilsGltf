@@ -52,6 +52,7 @@ namespace MonoGame.Motils.Gltf.Tests
             RuntimeUpdateTests.RunAll();
             ResourcePoolTests.RunAll();
             CameraPickingTests.RunAll();
+            SelectionTests.RunAll(_root);
             InspectionTests.RunAll();
             AnimationGeometryTests.RunAll(_root, _models, _tempDir);
             SkinningTests.RunAll(_root);

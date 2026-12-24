@@ -116,6 +116,19 @@ namespace MonoGame.Motils.Gltf.Runtime
             AddLines(GltfInspection.BuildSelection(hit, Options));
         }
 
+        // Adds the highlights for every target in a selection.
+        public void Add(GltfSelection selection)
+        {
+            if (selection == null) return;
+            AddLines(GltfInspection.BuildSelection(selection, Options));
+        }
+
+        // Adds the highlight for one selection target.
+        public void Add(GltfSelectionTarget target)
+        {
+            AddLines(GltfInspection.BuildSelection(target, Options));
+        }
+
         // Draws the queued lines and, when a Font is set, the queued text labels. Call
         // after the scene draw with the same matrices.
         public void Draw(Matrix view, Matrix projection)
