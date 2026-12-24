@@ -240,6 +240,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             }
 
             mesh.Indices = indices;
+            ClearPickCache();
 
             if (Device != null) GetOrCreateGeometryBuffers(Device, mesh);
             ReleaseOldGeometry(oldKey, mesh);
@@ -271,6 +272,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         {
             if (document == null) throw new ArgumentNullException(nameof(document));
 
+            ClearCrossFade();
             _animations.Clear();
             foreach (GltfAnimation source in document.Model.Animations)
                 if (source != null) _animations.Add(new RuntimeAnimation(source));

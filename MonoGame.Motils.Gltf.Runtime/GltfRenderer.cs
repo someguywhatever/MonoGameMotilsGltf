@@ -181,7 +181,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         public void Draw(RuntimeModel model, Matrix view, Matrix projection, Vector3 cameraPosition,
             Matrix rootTransform)
         {
-            if (_disposed || model == null) return;
+            if (_disposed || !CanDrawModel(model)) return;
 
             _sceneItems.Clear();
             _sceneItems.Add(new SceneItem { Model = model, Root = rootTransform });
@@ -199,7 +199,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             for (int i = 0; i < actors.Count; i++)
             {
                 GltfActor actor = actors[i];
-                if (actor?.Model == null) continue;
+                if (!CanDrawModel(actor?.Model)) continue;
                 _sceneItems.Add(new SceneItem { Model = actor.Model, Root = actor.World });
             }
 
@@ -372,7 +372,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         public void DrawPrepared(RuntimeModel model, IReadOnlyList<RuntimeMesh> meshes,
             IReadOnlyList<Matrix> worlds, MeshPass pass = MeshPass.All, string displayTechnique = null)
         {
-            if (_disposed || model == null || meshes == null || worlds == null ||
+            if (_disposed || !CanDrawModel(model) || meshes == null || worlds == null ||
                 meshes.Count == 0 || worlds.Count < meshes.Count)
             {
                 return;
@@ -389,7 +389,7 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         public void ApplyMaterialGlobals(Effect effect, RuntimeModel model, Matrix place)
         {
-            if (effect == null || model == null) return;
+            if (effect == null || !CanDrawModel(model)) return;
 
             ApplyPunctualLights(model, effect, place);
 
@@ -410,8 +410,8 @@ namespace MonoGame.Motils.Gltf.Runtime
             effect.Parameters["PointShadowAtlas"]?.SetValue(0);
             effect.Parameters["PointShadowDebug"]?.SetValue(0);
 
-            Texture2D radiance = EnvironmentRadiance;
-            Texture2D diffuse = EnvironmentDiffuse ?? radiance;
+            Texture2D radiance = UsableTexture(EnvironmentRadiance);
+            Texture2D diffuse = UsableTexture(EnvironmentDiffuse) ?? radiance;
             bool envMapReady = radiance != null && diffuse != null;
 
             TextureParameter(effect, "EnvRadiance")?.SetValue(radiance);
@@ -554,7 +554,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             for (int i = 0; i < actors.Count; i++)
             {
                 GltfActor actor = actors[i];
-                if (actor?.Model == null) continue;
+                if (!CanDrawModel(actor?.Model)) continue;
                 _sceneItems.Add(new SceneItem { Model = actor.Model, Root = actor.World });
             }
 
@@ -566,7 +566,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         public bool RenderShadowMap(RuntimeModel model, Vector3 towardLight, int lightIndex = 0,
             Matrix? rootTransform = null)
         {
-            if (_disposed || model == null) return false;
+            if (_disposed || !CanDrawModel(model)) return false;
 
             _customShadow = false;
             _sceneItems.Clear();
@@ -584,7 +584,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (_disposed || _gltfEffect == null) return;
 
             _customShadow = true;
-            _shadowActive = shadowMap != null;
+            _shadowActive = IsTextureReady(shadowMap);
             _shadowLightIndex = lightIndex;
             _shadowViewProjection = lightViewProjection;
             if (!_shadowActive)
@@ -1001,6 +1001,17 @@ namespace MonoGame.Motils.Gltf.Runtime
             };
         }
 
+        // A model whose GPU resources are released is never drawn, so released textures
+        // and geometry cannot reach the effect or a draw call.
+        public static bool CanDrawModel(RuntimeModel model) =>
+            model != null && !model.IsGpuReleased;
+
+        public static bool IsTextureReady(Texture2D texture) =>
+            texture != null && !texture.IsDisposed;
+
+        private static Texture2D UsableTexture(Texture2D texture) =>
+            IsTextureReady(texture) ? texture : null;
+
         public static bool IsDrawable(RuntimeMesh mesh) =>
             mesh != null && mesh.MeshNode != null && mesh.MeshNode.IsEffectivelyVisible &&
             mesh.Vertices != null && mesh.Indices != null &&
@@ -1220,6 +1231,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             IReadOnlyList<Matrix> preparedWorlds = null, Func<string, string> techniqueNameMap = null,
             string displayTechnique = null)
         {
+            if (!CanDrawModel(model)) return;
             List<BatchGroup> batches = preparedWorlds != null
                 ? BuildPreparedGroups(meshes, preparedWorlds, techniqueNameMap, displayTechnique)
                 : BuildBatches(model, _gltfEffect, pass, techniqueNameMap, root, meshes,
@@ -1364,55 +1376,67 @@ namespace MonoGame.Motils.Gltf.Runtime
                 effect.Parameters["Bones"]?.SetValue(mesh.BoneMatrices);
             }
 
-            Texture2D diffuseTexture = mesh.BaseColorTexture ?? _defaultWhiteTexture;
+            Texture2D normalTexture = UsableTexture(mesh.NormalTexture);
+            Texture2D metalRoughTexture = UsableTexture(mesh.MetallicRoughnessTexture);
+            Texture2D emissiveTexture = UsableTexture(mesh.EmissiveTexture);
+            Texture2D specularTexture = UsableTexture(mesh.SpecularTexture);
+            Texture2D clearcoatTexture = UsableTexture(mesh.ClearcoatTexture);
+            Texture2D clearcoatNormalTexture = UsableTexture(mesh.ClearcoatNormalTexture);
+            Texture2D sheenColorTexture = UsableTexture(mesh.SheenColorTexture);
+            Texture2D iridescenceTexture = UsableTexture(mesh.IridescenceTexture);
+            Texture2D anisotropyTexture = UsableTexture(mesh.AnisotropyTexture);
+            Texture2D diffuseTransmissionTexture = UsableTexture(mesh.DiffuseTransmissionColorTexture);
+            Texture2D transmissionTexture = UsableTexture(mesh.TransmissionTexture);
+            Texture2D baseColorTexture = UsableTexture(mesh.BaseColorTexture);
+            Texture2D diffuseTexture = baseColorTexture ?? _defaultWhiteTexture;
             TextureParameter(effect, "TextureBaseColor")?.SetValue(diffuseTexture);
 
-            if (mesh.NormalTexture != null)
-                TextureParameter(effect, "TextureNormalMap")?.SetValue(mesh.NormalTexture);
-            if (mesh.MetallicRoughnessTexture != null)
-                TextureParameter(effect, "TextureMetalRoughness")?.SetValue(mesh.MetallicRoughnessTexture);
-            if (mesh.EmissiveTexture != null)
-                TextureParameter(effect, "TextureEmissive")?.SetValue(mesh.EmissiveTexture);
-            if (mesh.SpecularTexture != null)
-                TextureParameter(effect, "TextureSpecular")?.SetValue(mesh.SpecularTexture);
-            if (mesh.ClearcoatTexture != null)
-                TextureParameter(effect, "TextureClearcoat")?.SetValue(mesh.ClearcoatTexture);
-            if (mesh.ClearcoatNormalTexture != null)
-                TextureParameter(effect, "TextureClearcoatNormal")?.SetValue(mesh.ClearcoatNormalTexture);
-            if (mesh.SheenColorTexture != null)
-                TextureParameter(effect, "TextureSheenColor")?.SetValue(mesh.SheenColorTexture);
-            if (mesh.IridescenceTexture != null)
-                TextureParameter(effect, "TextureIridescence")?.SetValue(mesh.IridescenceTexture);
+            if (normalTexture != null)
+                TextureParameter(effect, "TextureNormalMap")?.SetValue(normalTexture);
+            if (metalRoughTexture != null)
+                TextureParameter(effect, "TextureMetalRoughness")?.SetValue(metalRoughTexture);
+            if (emissiveTexture != null)
+                TextureParameter(effect, "TextureEmissive")?.SetValue(emissiveTexture);
+            if (specularTexture != null)
+                TextureParameter(effect, "TextureSpecular")?.SetValue(specularTexture);
+            if (clearcoatTexture != null)
+                TextureParameter(effect, "TextureClearcoat")?.SetValue(clearcoatTexture);
+            if (clearcoatNormalTexture != null)
+                TextureParameter(effect, "TextureClearcoatNormal")?.SetValue(clearcoatNormalTexture);
+            if (sheenColorTexture != null)
+                TextureParameter(effect, "TextureSheenColor")?.SetValue(sheenColorTexture);
+            if (iridescenceTexture != null)
+                TextureParameter(effect, "TextureIridescence")?.SetValue(iridescenceTexture);
 
-            effect.Parameters["HasNormalMap"]?.SetValue(mesh.NormalTexture != null ? 1 : 0);
-            effect.Parameters["HasMetalRough"]?.SetValue(mesh.MetallicRoughnessTexture != null ? 1 : 0);
-            effect.Parameters["HasEmissive"]?.SetValue(mesh.EmissiveTexture != null ? 1 : 0);
-            effect.Parameters["HasOcclusion"]?.SetValue(mesh.HasOcclusion ? 1 : 0);
-            effect.Parameters["HasSpecularColor"]?.SetValue(mesh.SpecularColorChannel ? 1 : 0);
-            effect.Parameters["HasSpecularAlpha"]?.SetValue(mesh.SpecularAlphaChannel ? 1 : 0);
+            effect.Parameters["HasNormalMap"]?.SetValue(normalTexture != null ? 1 : 0);
+            effect.Parameters["HasMetalRough"]?.SetValue(metalRoughTexture != null ? 1 : 0);
+            effect.Parameters["HasEmissive"]?.SetValue(emissiveTexture != null ? 1 : 0);
+            effect.Parameters["HasOcclusion"]?.SetValue(metalRoughTexture != null && mesh.HasOcclusion ? 1 : 0);
+            effect.Parameters["HasSpecularColor"]?.SetValue(specularTexture != null && mesh.SpecularColorChannel ? 1 : 0);
+            effect.Parameters["HasSpecularAlpha"]?.SetValue(specularTexture != null && mesh.SpecularAlphaChannel ? 1 : 0);
             effect.Parameters["HasClearcoat"]?.SetValue(
-                mesh.ClearcoatFactor > 0f || mesh.ClearcoatTexture != null ? 1 : 0);
-            effect.Parameters["HasClearcoatTexture"]?.SetValue(mesh.ClearcoatFactorChannel ? 1 : 0);
+                mesh.ClearcoatFactor > 0f || clearcoatTexture != null ? 1 : 0);
+            effect.Parameters["HasClearcoatTexture"]?.SetValue(clearcoatTexture != null && mesh.ClearcoatFactorChannel ? 1 : 0);
             effect.Parameters["HasClearcoatRoughnessTexture"]?.SetValue(
-                mesh.ClearcoatRoughnessChannel ? 1 : 0);
+                clearcoatTexture != null && mesh.ClearcoatRoughnessChannel ? 1 : 0);
             effect.Parameters["HasClearcoatNormalTexture"]?.SetValue(
-                mesh.ClearcoatNormalTexture != null ? 1 : 0);
+                clearcoatNormalTexture != null ? 1 : 0);
             effect.Parameters["ClearcoatFactor"]?.SetValue(mesh.ClearcoatFactor);
             effect.Parameters["ClearcoatRoughnessFactor"]?.SetValue(mesh.ClearcoatRoughnessFactor);
             effect.Parameters["ClearcoatUvSet"]?.SetValue(mesh.ClearcoatUvSet);
             effect.Parameters["ClearcoatNormalUvSet"]?.SetValue(mesh.ClearcoatNormalUvSet);
             effect.Parameters["HasSheen"]?.SetValue(
-                mesh.SheenColor != Vector3.Zero || mesh.SheenColorTexture != null ? 1 : 0);
-            effect.Parameters["HasSheenColorTexture"]?.SetValue(mesh.SheenColorChannel ? 1 : 0);
-            effect.Parameters["HasSheenRoughnessTexture"]?.SetValue(mesh.SheenRoughnessChannel ? 1 : 0);
+                mesh.SheenColor != Vector3.Zero || sheenColorTexture != null ? 1 : 0);
+            effect.Parameters["HasSheenColorTexture"]?.SetValue(sheenColorTexture != null && mesh.SheenColorChannel ? 1 : 0);
+            effect.Parameters["HasSheenRoughnessTexture"]?.SetValue(sheenColorTexture != null && mesh.SheenRoughnessChannel ? 1 : 0);
             effect.Parameters["SheenColorFactor"]?.SetValue(mesh.SheenColor);
             effect.Parameters["SheenRoughnessFactor"]?.SetValue(mesh.SheenRoughnessFactor);
             effect.Parameters["SheenUvSet"]?.SetValue(mesh.SheenUvSet);
             effect.Parameters["HasIridescence"]?.SetValue(mesh.IridescenceFactor > 0f ? 1 : 0);
             effect.Parameters["HasIridescenceTexture"]?.SetValue(
-                mesh.IridescenceTexture != null && mesh.IridescenceTextureRoleColor ? 1 : 0);
+                iridescenceTexture != null && mesh.IridescenceTextureRoleColor ? 1 : 0);
             effect.Parameters["HasIridescenceThicknessTexture"]?.SetValue(
-                mesh.IridescenceTexture != null && mesh.IridescenceTextureRoleThickness ? 1 : 0);
+                iridescenceTexture != null && mesh.IridescenceTextureRoleThickness ? 1 : 0);
             effect.Parameters["IridescenceFactor"]?.SetValue(mesh.IridescenceFactor);
             effect.Parameters["IridescenceIor"]?.SetValue(mesh.IridescenceIor);
             effect.Parameters["IridescenceThicknessMinimum"]?.SetValue(mesh.IridescenceThicknessMinimum);
@@ -1438,36 +1462,38 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             effect.Parameters["AnisotropyStrength"]?.SetValue(mesh.AnisotropyStrength);
             effect.Parameters["AnisotropyRotation"]?.SetValue(mesh.AnisotropyRotation);
-            if (mesh.AnisotropyTexture != null)
-                TextureParameter(effect, "TextureAnisotropy")?.SetValue(mesh.AnisotropyTexture);
-            effect.Parameters["HasAnisotropyTexture"]?.SetValue(mesh.AnisotropyTexture != null ? 1 : 0);
+            if (anisotropyTexture != null)
+                TextureParameter(effect, "TextureAnisotropy")?.SetValue(anisotropyTexture);
+            effect.Parameters["HasAnisotropyTexture"]?.SetValue(anisotropyTexture != null ? 1 : 0);
             effect.Parameters["AnisotropyUvSet"]?.SetValue(mesh.AnisotropyUvSet);
 
             effect.Parameters["TransmissionAttenuationColor"]?.SetValue(mesh.AttenuationColor);
             effect.Parameters["TransmissionAttenuationDistance"]?.SetValue(mesh.AttenuationDistance);
             effect.Parameters["MultiscatterColor"]?.SetValue(
                 transmissive ? mesh.MultiscatterColor : Vector3.Zero);
-            effect.Parameters["HasThicknessTexture"]?.SetValue(mesh.HasThicknessChannel ? 1 : 0);
+            effect.Parameters["HasThicknessTexture"]?.SetValue(
+                transmissionTexture != null && mesh.HasThicknessChannel ? 1 : 0);
 
-            if (mesh.DiffuseTransmissionColorTexture != null)
-                TextureParameter(effect, "TextureDiffuseTransmission")?.SetValue(mesh.DiffuseTransmissionColorTexture);
+            if (diffuseTransmissionTexture != null)
+                TextureParameter(effect, "TextureDiffuseTransmission")?.SetValue(diffuseTransmissionTexture);
             effect.Parameters["DiffuseTransmissionFactor"]?.SetValue(
                 transmissive ? mesh.DiffuseTransmissionFactor : 0f);
             effect.Parameters["DiffuseTransmissionColor"]?.SetValue(mesh.DiffuseTransmissionColor);
             effect.Parameters["HasDiffuseTransmissionColorTexture"]?.SetValue(
-                transmissive && mesh.DiffuseTransmissionColorChannel ? 1 : 0);
+                transmissive && diffuseTransmissionTexture != null && mesh.DiffuseTransmissionColorChannel ? 1 : 0);
             effect.Parameters["HasDiffuseTransmissionFactorTexture"]?.SetValue(
-                transmissive && mesh.DiffuseTransmissionFactorChannel ? 1 : 0);
+                transmissive && diffuseTransmissionTexture != null && mesh.DiffuseTransmissionFactorChannel ? 1 : 0);
             effect.Parameters["DiffuseTransmissionUvSet"]?.SetValue(mesh.DiffuseTransmissionUvSet);
             RuntimeMesh.TextureUvTransform.Apply(effect, "DiffuseTransmission", mesh.DiffuseTransmissionUv);
 
-            if (transmissive && model.TransmissionBackdrop != null)
-                TextureParameter(effect, "TransmissionBackdrop")?.SetValue(model.TransmissionBackdrop);
+            Texture2D transmissionBackdrop = UsableTexture(model.TransmissionBackdrop);
+            if (transmissive && transmissionBackdrop != null)
+                TextureParameter(effect, "TransmissionBackdrop")?.SetValue(transmissionBackdrop);
 
-            if (transmissive && mesh.TransmissionTexture != null)
-                TextureParameter(effect, "TextureTransmission")?.SetValue(mesh.TransmissionTexture);
+            if (transmissive && transmissionTexture != null)
+                TextureParameter(effect, "TextureTransmission")?.SetValue(transmissionTexture);
             effect.Parameters["HasTransmissionTexture"]?.SetValue(
-                transmissive && mesh.HasTransmissionMaskChannel ? 1 : 0);
+                transmissive && transmissionTexture != null && mesh.HasTransmissionMaskChannel ? 1 : 0);
             effect.Parameters["TransmissionUvSet"]?.SetValue(mesh.TransmissionUvSet);
 
             effect.Parameters["MaterialColor"]?.SetValue(mesh.BaseColorFactor);

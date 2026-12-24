@@ -15,6 +15,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         private Matrix _orientation = Matrix.Identity;
         private Vector3 _scale = Vector3.One;
         private bool _animationSelected;
+        private bool _disposed;
 
         public GltfActor(RuntimeModel model, GltfRuntime runtime = null)
         {
@@ -24,6 +25,7 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         public RuntimeModel Model => _model;
         public GltfRuntime Runtime => _runtime;
+        public bool IsDisposed => _disposed;
         public string Name => _model.Name;
 
         public Vector3 LocalPosition => _position;
@@ -132,6 +134,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         // Applies queued model updates, then advances the animation clock. Call once per frame.
         public void Update(GameTime gameTime)
         {
+            if (_disposed || _model.IsGpuReleased) return;
             _model.ApplyPendingUpdates();
             _model.Update(gameTime);
         }
@@ -141,6 +144,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         // Draws with the runtime's renderer and default camera.
         public void Draw()
         {
+            if (_disposed) return;
             if (_runtime == null)
             {
                 throw new InvalidOperationException(
@@ -154,6 +158,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         // Draws with the runtime's renderer and your own camera.
         public void Draw(Matrix view, Matrix projection, Vector3 cameraPosition)
         {
+            if (_disposed) return;
             if (_runtime == null)
             {
                 throw new InvalidOperationException(
@@ -167,12 +172,15 @@ namespace MonoGame.Motils.Gltf.Runtime
         public void Draw(GltfRenderer renderer, Matrix view, Matrix projection, Vector3 cameraPosition)
         {
             if (renderer == null) throw new ArgumentNullException(nameof(renderer));
+            if (_disposed || _model.IsGpuReleased) return;
             _model.ApplyPendingUpdates();
             renderer.Draw(_model, view, projection, cameraPosition, World);
         }
 
         public void Dispose()
         {
+            if (_disposed) return;
+            _disposed = true;
             _model.ReleaseGpuResources();
         }
     }

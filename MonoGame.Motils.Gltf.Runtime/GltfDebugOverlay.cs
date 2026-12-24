@@ -5,14 +5,25 @@ using Microsoft.Xna.Framework.Graphics;
 
 namespace MonoGame.Motils.Gltf.Runtime
 {
-    // Draws debug lines with its own BasicEffect and VertexPositionColor line list. It
-    // does not touch the model shaders or the normal draw path: build the lines, then
-    // draw the overlay after the scene with the same view and projection.
+    // One world-anchored debug text label.
+    public struct GltfDebugText
+    {
+        public Vector3 WorldPosition;
+        public string Text;
+        public Color Color;
+    }
+
+    // Draws debug lines with its own BasicEffect and VertexPositionColor line list, and
+    // optional text labels through a caller-supplied SpriteFont. It does not touch the
+    // model shaders or the normal draw path: build the lines and labels, then draw the
+    // overlay after the scene with the same view and projection.
     public sealed class GltfDebugOverlay : IDisposable
     {
         private readonly GraphicsDevice _device;
         private readonly BasicEffect _effect;
         private readonly List<VertexPositionColor> _vertices = new List<VertexPositionColor>();
+        private readonly List<GltfDebugText> _texts = new List<GltfDebugText>();
+        private SpriteBatch _spriteBatch;
 
         public GltfInspectionOptions Options { get; } = new GltfInspectionOptions();
         public bool Visible { get; set; } = true;
@@ -22,6 +33,11 @@ namespace MonoGame.Motils.Gltf.Runtime
         public bool DepthTest { get; set; } = true;
 
         public int LineCount => _vertices.Count / 2;
+        public int TextCount => _texts.Count;
+
+        // Font for DrawText and the text part of Draw. When null, text labels are skipped
+        // and the line pass still draws.
+        public SpriteFont Font { get; set; }
 
         public GltfDebugOverlay(GraphicsDevice device)
         {
@@ -36,6 +52,32 @@ namespace MonoGame.Motils.Gltf.Runtime
         public void Clear()
         {
             _vertices.Clear();
+            _texts.Clear();
+        }
+
+        // Adds a world-anchored text label. Empty text is ignored.
+        public void AddText(Vector3 worldPosition, string text, Color color)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            _texts.Add(new GltfDebugText
+            {
+                WorldPosition = worldPosition,
+                Text = text,
+                Color = color
+            });
+        }
+
+        public void AddText(Vector3 worldPosition, string text)
+        {
+            AddText(worldPosition, text, Color.White);
+        }
+
+        // Projects one world point to a viewport pixel. False when the point is behind
+        // the camera. Text drawing uses this for every label.
+        public static bool TryProjectText(Vector3 worldPosition, Matrix view, Matrix projection, Viewport viewport,
+            out Vector2 screen)
+        {
+            return GltfCameraMath.TryWorldToScreen(worldPosition, view, projection, viewport, out screen, out _);
         }
 
         public void AddLines(IReadOnlyList<GltfDebugLine> lines)
@@ -74,10 +116,14 @@ namespace MonoGame.Motils.Gltf.Runtime
             AddLines(GltfInspection.BuildSelection(hit, Options));
         }
 
-        // Draws the queued lines. Call after the scene draw with the same matrices.
+        // Draws the queued lines and, when a Font is set, the queued text labels. Call
+        // after the scene draw with the same matrices.
         public void Draw(Matrix view, Matrix projection)
         {
-            if (!Visible || _vertices.Count < 2) return;
+            if (!Visible) return;
+            bool drawLines = _vertices.Count >= 2;
+            bool drawText = Font != null && _texts.Count > 0;
+            if (!drawLines && !drawText) return;
 
             BlendState previousBlend = _device.BlendState;
             DepthStencilState previousDepth = _device.DepthStencilState;
@@ -85,19 +131,24 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             try
             {
-                _device.BlendState = BlendState.Opaque;
-                _device.DepthStencilState = DepthTest ? DepthStencilState.Default : DepthStencilState.None;
-                _device.RasterizerState = RasterizerState.CullNone;
-
-                _effect.View = view;
-                _effect.Projection = projection;
-
-                VertexPositionColor[] array = _vertices.ToArray();
-                foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+                if (drawLines)
                 {
-                    pass.Apply();
-                    _device.DrawUserPrimitives(PrimitiveType.LineList, array, 0, array.Length / 2);
+                    _device.BlendState = BlendState.Opaque;
+                    _device.DepthStencilState = DepthTest ? DepthStencilState.Default : DepthStencilState.None;
+                    _device.RasterizerState = RasterizerState.CullNone;
+
+                    _effect.View = view;
+                    _effect.Projection = projection;
+
+                    VertexPositionColor[] array = _vertices.ToArray();
+                    foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+                    {
+                        pass.Apply();
+                        _device.DrawUserPrimitives(PrimitiveType.LineList, array, 0, array.Length / 2);
+                    }
                 }
+
+                if (drawText) DrawTexts(view, projection);
             }
             finally
             {
@@ -107,8 +158,29 @@ namespace MonoGame.Motils.Gltf.Runtime
             }
         }
 
+        // Projects every queued label and draws it centred on its world anchor. Labels
+        // behind the camera are skipped. Text always draws on top of the scene.
+        private void DrawTexts(Matrix view, Matrix projection)
+        {
+            if (_spriteBatch == null) _spriteBatch = new SpriteBatch(_device);
+            Viewport viewport = _device.Viewport;
+
+            _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp,
+                DepthStencilState.None, RasterizerState.CullNone, null, Matrix.Identity);
+            foreach (GltfDebugText label in _texts)
+            {
+                if (!TryProjectText(label.WorldPosition, view, projection, viewport, out Vector2 screen)) continue;
+                Vector2 size = Font.MeasureString(label.Text);
+                _spriteBatch.DrawString(Font, label.Text,
+                    new Vector2(screen.X - size.X * 0.5f, screen.Y - size.Y * 0.5f), label.Color);
+            }
+            _spriteBatch.End();
+        }
+
         public void Dispose()
         {
+            _spriteBatch?.Dispose();
+            _spriteBatch = null;
             _effect.Dispose();
         }
     }

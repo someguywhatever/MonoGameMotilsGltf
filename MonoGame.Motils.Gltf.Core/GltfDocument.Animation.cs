@@ -371,12 +371,14 @@ namespace MonoGame.Motils.Gltf.Core
                 {
                     if (cubic)
                     {
-                        WriteFloat(bytes, at, 0f);
-                        WriteFloat(bytes, at + 4, 0f);
+                        Vector2 inTan = k < channel.InUvTangents.Count ? channel.InUvTangents[k] : Vector2.Zero;
+                        Vector2 outTan = k < channel.OutUvTangents.Count ? channel.OutUvTangents[k] : Vector2.Zero;
+                        WriteFloat(bytes, at, inTan.X);
+                        WriteFloat(bytes, at + 4, inTan.Y);
                         WriteFloat(bytes, at + 8, keys[k].X);
                         WriteFloat(bytes, at + 12, keys[k].Y);
-                        WriteFloat(bytes, at + 16, 0f);
-                        WriteFloat(bytes, at + 20, 0f);
+                        WriteFloat(bytes, at + 16, outTan.X);
+                        WriteFloat(bytes, at + 20, outTan.Y);
                         at += 24;
                     }
                     else
@@ -403,9 +405,11 @@ namespace MonoGame.Motils.Gltf.Core
                 {
                     if (cubic)
                     {
-                        WriteFloat(bytes, at, 0f);
+                        float inTan = k < channel.InScalarTangents.Count ? channel.InScalarTangents[k] : 0f;
+                        float outTan = k < channel.OutScalarTangents.Count ? channel.OutScalarTangents[k] : 0f;
+                        WriteFloat(bytes, at, inTan);
                         WriteFloat(bytes, at + 4, keys[k]);
-                        WriteFloat(bytes, at + 8, 0f);
+                        WriteFloat(bytes, at + 8, outTan);
                         at += 12;
                     }
                     else

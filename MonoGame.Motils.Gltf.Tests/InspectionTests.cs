@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using MonoGame.Motils.Gltf.Runtime;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 
 namespace MonoGame.Motils.Gltf.Tests
 {
@@ -28,6 +29,28 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Inspect_Selection_Actor_ObjectBounds", SelectionActor);
             Harness.Run("Inspect_Report_Hierarchy_NodesAndDepth", ReportHierarchy);
             Harness.Run("Inspect_Report_MeshesMaterialsTexturesAnimation", ReportDetails);
+            Harness.Run("Inspect_OverlayText_ProjectsWorldAnchor", OverlayTextProjection);
+        }
+
+        private static void OverlayTextProjection()
+        {
+            var camera = new GltfDefaultCamera { Target = Vector3.Zero, Distance = 5f };
+            var viewport = new Viewport(0, 0, 200, 100);
+            Matrix view = camera.GetView();
+            Matrix projection = camera.GetProjection(viewport.AspectRatio);
+
+            bool ok = GltfDebugOverlay.TryProjectText(Vector3.Zero, view, projection, viewport, out Vector2 screen);
+            Assert.True(ok, "a text anchor in front of the camera projects");
+            Assert.Close(100f, screen.X, 1e-3f, "text anchor screen X at the target");
+            Assert.Close(50f, screen.Y, 1e-3f, "text anchor screen Y at the target");
+
+            bool behind = GltfDebugOverlay.TryProjectText(new Vector3(0f, 0f, 10f), view, projection, viewport,
+                out _);
+            Assert.True(!behind, "a text anchor behind the camera is skipped");
+
+            var label = new GltfDebugText { WorldPosition = new Vector3(1f, 2f, 3f), Text = "node", Color = Color.White };
+            Assert.Equal("node", label.Text, "text label carries its string");
+            Assert.True(label.WorldPosition == new Vector3(1f, 2f, 3f), "text label carries its world anchor");
         }
 
         private static VertexPositionColorNormalTextureTangentWeights MakeVertex(float x, float y, float z,

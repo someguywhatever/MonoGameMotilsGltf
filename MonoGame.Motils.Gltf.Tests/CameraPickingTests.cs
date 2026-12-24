@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MonoGame.Motils.Gltf.Runtime;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -40,6 +41,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Pick_Model_BoundsOnly_NoTriangleLevel", PickBoundsOnly);
             Harness.Run("Pick_Model_SkinnedMesh_UsesActorWorld", PickSkinnedMesh);
             Harness.Run("Pick_CameraCenterScreen_RayHitsQuad", PickFromCameraScreen);
+            Harness.Run("Pick_TriangleTree_MatchesBruteForceAndCaches", PickTriangleTreeMatchesAndCaches);
         }
 
         // ---- camera ------------------------------------------------------------------------
@@ -295,6 +297,113 @@ namespace MonoGame.Motils.Gltf.Tests
 
         private static Ray DownRay(float x, float y, float z = 3f) =>
             new Ray(new Vector3(x, y, z), new Vector3(0f, 0f, -1f));
+
+        private static void PickTriangleTreeMatchesAndCaches()
+        {
+            Assert.True(GltfTriangleTree.Build(new[] { new Vector3(0f, 0f, 0f) }, new[] { 0, 1, 9 }).IsEmpty,
+                "invalid indices give an empty tree");
+
+            // A wavy grid of 8x8 cells: 128 triangles, so the tree has several levels.
+            const int cells = 8;
+            var vertices = new List<VertexPositionColorNormalTextureTangentWeights>();
+            var indices = new List<int>();
+            for (int y = 0; y <= cells; y++)
+            {
+                for (int x = 0; x <= cells; x++)
+                {
+                    float z = MathF.Sin(x * 0.7f) * MathF.Cos(y * 0.6f) * 0.5f;
+                    vertices.Add(Vertex(x - cells * 0.5f, y - cells * 0.5f, z));
+                }
+            }
+
+            for (int y = 0; y < cells; y++)
+            {
+                for (int x = 0; x < cells; x++)
+                {
+                    int a = y * (cells + 1) + x;
+                    int b = a + 1;
+                    int c = a + cells + 1;
+                    int d = c + 1;
+                    indices.AddRange(new[] { a, b, c, b, d, c });
+                }
+            }
+
+            var model = new RuntimeModel("pick-grid");
+            var node = new RuntimeNode { Name = "grid" };
+            node.UpdateLocalTransform();
+            model.AddNode(node);
+            var mesh = new RuntimeMesh
+            {
+                Name = "grid",
+                MeshNode = node,
+                TechniqueName = "ColorBaseNormEmissive",
+                Vertices = vertices.ToArray(),
+                Indices = indices.ToArray()
+            };
+            model.AddMesh(mesh);
+            model.UpdateWorldTransforms();
+
+            Matrix world = node.WorldTransform;
+            var random = new Random(7);
+            int hits = 0;
+            for (int i = 0; i < 60; i++)
+            {
+                float px = (float)(random.NextDouble() * cells) - cells * 0.5f;
+                float py = (float)(random.NextDouble() * cells) - cells * 0.5f;
+                Ray ray = DownRay(px, py, 5f);
+                GltfPickHit hit = GltfPicker.Pick(model, ray);
+
+                int bestTriangle = -1;
+                float bestDistance = float.MaxValue;
+                Vector3[] worldPositions = new Vector3[mesh.Vertices.Length];
+                for (int v = 0; v < mesh.Vertices.Length; v++)
+                    worldPositions[v] = Vector3.Transform(mesh.Vertices[v].Position, world);
+                for (int t = 0; t + 2 < mesh.Indices.Length; t += 3)
+                {
+                    if (GltfPicker.RayHitsTriangle(ray, worldPositions[mesh.Indices[t]],
+                            worldPositions[mesh.Indices[t + 1]], worldPositions[mesh.Indices[t + 2]], out float d) &&
+                        d < bestDistance)
+                    {
+                        bestDistance = d;
+                        bestTriangle = t / 3;
+                    }
+                }
+
+                if (bestTriangle < 0)
+                {
+                    Assert.True(hit == null, "ray outside every triangle must miss");
+                    continue;
+                }
+
+                hits++;
+                Assert.NotNull(hit, "tree finds a hit the brute force found");
+                Assert.Equal(bestTriangle, hit.TriangleIndex, "tree returns the nearest triangle");
+                Assert.Close(bestDistance, hit.Distance, 1e-4f, "tree returns the brute force distance");
+            }
+            Assert.True(hits > 20, "the sampled rays hit the grid");
+            Assert.Equal(1, model.PickTreeBuilds, "repeated picks reuse one cached tree");
+
+            node.Translation = new Vector3(2f, 0f, 0f);
+            model.UpdateWorldTransforms();
+            Assert.NotNull(GltfPicker.Pick(model, DownRay(2f, 0f, 5f)), "moved mesh is still picked");
+            Assert.Equal(2, model.PickTreeBuilds, "a moved mesh copy rebuilds its tree");
+
+            // Morph changes bump the mesh geometry version and rebuild the cache.
+            mesh.MorphTargets = new List<RuntimeMorphTarget>
+            {
+                new RuntimeMorphTarget
+                {
+                    Positions = Enumerable.Repeat(new Vector3(0f, 0f, 0f), mesh.Vertices.Length).ToArray(),
+                    Normals = Enumerable.Repeat(new Vector3(0f, 0f, 1f), mesh.Vertices.Length).ToArray()
+                }
+            };
+            mesh.MorphBaseVertices = (VertexPositionColorNormalTextureTangentWeights[])mesh.Vertices.Clone();
+            mesh.MorphWeights = new[] { 1f };
+            mesh.MorphDirty = true;
+            model.UpdateWorldTransforms();
+            Assert.NotNull(GltfPicker.Pick(model, DownRay(2f, 0f, 5f)), "morphed mesh is still picked");
+            Assert.Equal(3, model.PickTreeBuilds, "a morphed mesh rebuilds its tree");
+        }
 
         private static void DefaultCameraMoveAndProjectionToggle()
         {

@@ -158,7 +158,6 @@ namespace MonoGame.Motils.Gltf.Runtime
                     : (mesh.NodeWorld ?? mesh.MeshNode.WorldTransform) * rootWorld;
 
                 int copies = Math.Max(1, mesh.InstanceCount);
-                Vector3[] worldPositions = null;
 
                 for (int copy = 0; copy < copies; copy++)
                 {
@@ -166,21 +165,9 @@ namespace MonoGame.Motils.Gltf.Runtime
                         ? mesh.InstanceOffset(copy) * rootWorld
                         : mesh.InstanceWorld(nodeWorld, copy);
 
-                    worldPositions ??= new Vector3[mesh.Vertices.Length];
-
-                    Vector3 min = new Vector3(float.MaxValue);
-                    Vector3 max = new Vector3(float.MinValue);
-                    for (int i = 0; i < mesh.Vertices.Length; i++)
-                    {
-                        VertexPositionColorNormalTextureTangentWeights vertex = mesh.Vertices[i];
-                        Vector3 local = skinned ? ModelBounds.SkinVertex(mesh, vertex) : vertex.Position;
-                        Vector3 world = Vector3.Transform(local, copyWorld);
-                        worldPositions[i] = world;
-                        min = Vector3.Min(min, world);
-                        max = Vector3.Max(max, world);
-                    }
-
-                    var box = new BoundingBox(min, max);
+                    RuntimePickGeometry geometry = model.GetPickGeometry(mesh, copy, copyWorld, skinned,
+                        options.TestTriangles);
+                    BoundingBox box = geometry.Bounds;
                     float? boxDistance = ray.Intersects(box);
                     if (!boxDistance.HasValue) continue;
 
@@ -204,39 +191,26 @@ namespace MonoGame.Motils.Gltf.Runtime
                         continue;
                     }
 
-                    int[] indices = mesh.Indices;
-                    for (int t = 0; t + 2 < indices.Length; t += 3)
+                    if (geometry.Tree == null ||
+                        !geometry.Tree.Raycast(ray, out int triangleIndex, out float distance, bestDistance))
                     {
-                        int ia = indices[t];
-                        int ib = indices[t + 1];
-                        int ic = indices[t + 2];
-                        if (ia < 0 || ib < 0 || ic < 0 ||
-                            ia >= worldPositions.Length || ib >= worldPositions.Length || ic >= worldPositions.Length)
-                        {
-                            continue;
-                        }
-
-                        if (!RayHitsTriangle(ray, worldPositions[ia], worldPositions[ib], worldPositions[ic],
-                                out float distance))
-                        {
-                            continue;
-                        }
-
-                        if (distance >= bestDistance) continue;
-
-                        bestDistance = distance;
-                        best = new GltfPickHit
-                        {
-                            Actor = actor,
-                            Model = model,
-                            Mesh = mesh,
-                            MeshIndex = meshIndex,
-                            InstanceIndex = copy,
-                            TriangleIndex = t / 3,
-                            Position = ray.Position + ray.Direction * distance,
-                            Distance = distance
-                        };
+                        continue;
                     }
+
+                    if (distance >= bestDistance) continue;
+
+                    bestDistance = distance;
+                    best = new GltfPickHit
+                    {
+                        Actor = actor,
+                        Model = model,
+                        Mesh = mesh,
+                        MeshIndex = meshIndex,
+                        InstanceIndex = copy,
+                        TriangleIndex = triangleIndex,
+                        Position = ray.Position + ray.Direction * distance,
+                        Distance = distance
+                    };
                 }
             }
 

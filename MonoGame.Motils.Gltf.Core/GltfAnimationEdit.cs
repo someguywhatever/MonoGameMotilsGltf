@@ -169,6 +169,10 @@ namespace MonoGame.Motils.Gltf.Core
             RemoveFrom(channel.OutQuatTangents, keyIndex);
             RemoveFrom(channel.InColorTangents, keyIndex);
             RemoveFrom(channel.OutColorTangents, keyIndex);
+            RemoveFrom(channel.InScalarTangents, keyIndex);
+            RemoveFrom(channel.OutScalarTangents, keyIndex);
+            RemoveFrom(channel.InUvTangents, keyIndex);
+            RemoveFrom(channel.OutUvTangents, keyIndex);
             RemoveFrom(channel.InWeightTangents, keyIndex);
             RemoveFrom(channel.OutWeightTangents, keyIndex);
             RecalculateTiming(animation);
@@ -266,6 +270,41 @@ namespace MonoGame.Motils.Gltf.Core
             channel.ColorKeyframes[keyIndex] = color;
             animation.MarkEdited();
             return true;
+        }
+
+        // Sets the in and out cubic tangents of one scalar pointer key (visibility or UV
+        // rotation). The writer stores them in the CUBICSPLINE output accessor.
+        public static void SetScalarTangents(GltfAnimation animation, GltfAnimationChannel channel,
+            int keyIndex, float inTangent, float outTangent)
+        {
+            RequireChannel(animation, channel);
+            if (KindOf(channel) != ChannelKind.Scalar)
+                throw new InvalidOperationException($"Channel '{DescribeTarget(channel)}' does not take scalar tangents.");
+            if (keyIndex < 0 || keyIndex >= channel.KeyframeTimes.Count)
+                throw new ArgumentOutOfRangeException(nameof(keyIndex));
+
+            AlignTangent(channel.InScalarTangents, channel.KeyframeTimes.Count, keyIndex, 0f);
+            AlignTangent(channel.OutScalarTangents, channel.KeyframeTimes.Count, keyIndex, 0f);
+            channel.InScalarTangents[keyIndex] = inTangent;
+            channel.OutScalarTangents[keyIndex] = outTangent;
+            animation.MarkEdited();
+        }
+
+        // Sets the in and out cubic tangents of one UV vector pointer key (offset or scale).
+        public static void SetUvTangents(GltfAnimation animation, GltfAnimationChannel channel,
+            int keyIndex, Vector2 inTangent, Vector2 outTangent)
+        {
+            RequireChannel(animation, channel);
+            if (KindOf(channel) != ChannelKind.Uv)
+                throw new InvalidOperationException($"Channel '{DescribeTarget(channel)}' does not take UV tangents.");
+            if (keyIndex < 0 || keyIndex >= channel.KeyframeTimes.Count)
+                throw new ArgumentOutOfRangeException(nameof(keyIndex));
+
+            AlignTangent(channel.InUvTangents, channel.KeyframeTimes.Count, keyIndex, Vector2.Zero);
+            AlignTangent(channel.OutUvTangents, channel.KeyframeTimes.Count, keyIndex, Vector2.Zero);
+            channel.InUvTangents[keyIndex] = inTangent;
+            channel.OutUvTangents[keyIndex] = outTangent;
+            animation.MarkEdited();
         }
 
         // Recomputes StartTime and Duration from every channel's key times. An empty or
@@ -373,6 +412,14 @@ namespace MonoGame.Motils.Gltf.Core
                     AlignTangent(channel.InColorTangents, count, index, Vector4.Zero);
                     AlignTangent(channel.OutColorTangents, count, index, Vector4.Zero);
                     break;
+                case ChannelKind.Scalar:
+                    AlignTangent(channel.InScalarTangents, count, index, 0f);
+                    AlignTangent(channel.OutScalarTangents, count, index, 0f);
+                    break;
+                case ChannelKind.Uv:
+                    AlignTangent(channel.InUvTangents, count, index, Vector2.Zero);
+                    AlignTangent(channel.OutUvTangents, count, index, Vector2.Zero);
+                    break;
                 case ChannelKind.Weights:
                     BreakWeights(channel, index);
                     break;
@@ -436,6 +483,14 @@ namespace MonoGame.Motils.Gltf.Core
                     while (channel.InColorTangents.Count < count) channel.InColorTangents.Add(Vector4.Zero);
                     while (channel.OutColorTangents.Count < count) channel.OutColorTangents.Add(Vector4.Zero);
                     break;
+                case ChannelKind.Scalar:
+                    while (channel.InScalarTangents.Count < count) channel.InScalarTangents.Add(0f);
+                    while (channel.OutScalarTangents.Count < count) channel.OutScalarTangents.Add(0f);
+                    break;
+                case ChannelKind.Uv:
+                    while (channel.InUvTangents.Count < count) channel.InUvTangents.Add(Vector2.Zero);
+                    while (channel.OutUvTangents.Count < count) channel.OutUvTangents.Add(Vector2.Zero);
+                    break;
                 case ChannelKind.Weights:
                     if (count > 0 && channel.WeightKeyframes.Count > 0 && channel.WeightKeyframes[0] != null)
                     {
@@ -480,6 +535,10 @@ namespace MonoGame.Motils.Gltf.Core
             Reorder(channel.OutQuatTangents, order, count);
             Reorder(channel.InColorTangents, order, count);
             Reorder(channel.OutColorTangents, order, count);
+            Reorder(channel.InScalarTangents, order, count);
+            Reorder(channel.OutScalarTangents, order, count);
+            Reorder(channel.InUvTangents, order, count);
+            Reorder(channel.OutUvTangents, order, count);
             Reorder(channel.InWeightTangents, order, count);
             Reorder(channel.OutWeightTangents, order, count);
         }

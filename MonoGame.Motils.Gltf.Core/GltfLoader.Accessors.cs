@@ -347,6 +347,7 @@ namespace MonoGame.Motils.Gltf.Core
             Vector4[] colors = null;
             Vector4[] joints = null;
             Vector4[] weights = null;
+            Vector4[] tangents = null;
 
             if (attributes.ContainsKey("POSITION"))
             {
@@ -358,6 +359,12 @@ namespace MonoGame.Motils.Gltf.Core
             {
                 normals = new Vector3[vertexCount];
                 ReadVector3Attribute(gltfRoot, buffers, attributes["NORMAL"], normals);
+            }
+
+            if (attributes.ContainsKey("TANGENT"))
+            {
+                tangents = new Vector4[vertexCount];
+                ReadVector4Attribute(gltfRoot, buffers, attributes["TANGENT"], tangents);
             }
 
             if (attributes.ContainsKey("TEXCOORD_0"))
@@ -443,9 +450,24 @@ namespace MonoGame.Motils.Gltf.Core
 
             for (int i = 0; i < vertexCount; i++)
             {
-                if (vertices[i].Normal != Vector3.Zero)
+                Vector3 normal = vertices[i].Normal;
+                if (tangents != null && i < tangents.Length)
                 {
-                    var normal = vertices[i].Normal;
+                    Vector3 declared = new Vector3(tangents[i].X, tangents[i].Y, tangents[i].Z);
+                    if (declared.LengthSquared() > 1e-12f)
+                    {
+                        Vector3 tangent = Vector3.Normalize(declared);
+                        float handedness = tangents[i].W < 0f ? -1f : 1f;
+                        vertices[i].Tangent = tangent;
+                        vertices[i].BiTangent = normal.LengthSquared() > 1e-12f
+                            ? Vector3.Cross(normal, tangent) * handedness
+                            : Vector3.Zero;
+                        continue;
+                    }
+                }
+
+                if (normal != Vector3.Zero)
+                {
                     vertices[i].Tangent = Math.Abs(Vector3.Dot(normal, Vector3.UnitY)) < 0.999f
                         ? Vector3.Normalize(Vector3.Cross(normal, Vector3.UnitY))
                         : Vector3.Normalize(Vector3.Cross(normal, Vector3.UnitX));
@@ -810,6 +832,28 @@ namespace MonoGame.Motils.Gltf.Core
                         ? outputStart + (k * 3 + 1) * elementSize
                         : outputStart + k * elementSize;
 
+                    if (isCubic)
+                    {
+                        int inOffset = outputStart + (k * 3) * elementSize;
+                        int outOffset = outputStart + (k * 3 + 2) * elementSize;
+                        if (animChannel.PointerUvComponent == 1)
+                        {
+                            animChannel.InScalarTangents.Add(GltfAnimationChannel.ReadScalarAt(
+                                outputData, inOffset, outputAccessor.ComponentType, outputAccessor.Normalized));
+                            animChannel.OutScalarTangents.Add(GltfAnimationChannel.ReadScalarAt(
+                                outputData, outOffset, outputAccessor.ComponentType, outputAccessor.Normalized));
+                        }
+                        else
+                        {
+                            animChannel.InUvTangents.Add(new Vector2(
+                                BitConverter.ToSingle(outputData, inOffset),
+                                BitConverter.ToSingle(outputData, inOffset + 4)));
+                            animChannel.OutUvTangents.Add(new Vector2(
+                                BitConverter.ToSingle(outputData, outOffset),
+                                BitConverter.ToSingle(outputData, outOffset + 4)));
+                        }
+                    }
+
                     if (animChannel.PointerUvComponent == 1)
                     {
                         animChannel.ScalarKeyframes.Add(GltfAnimationChannel.ReadScalarAt(
@@ -835,7 +879,15 @@ namespace MonoGame.Motils.Gltf.Core
 
                 for (int k = 0; k < inputCount; k++)
                 {
-                    animChannel.KeyframeTimes.Add(times[k]);
+                                        animChannel.KeyframeTimes.Add(times[k]);
+
+                    if (isCubic)
+                    {
+                        animChannel.InScalarTangents.Add(GltfAnimationChannel.ReadScalarAt(
+                            outputData, outputStart + (k * 3) * keySize, outputAccessor.ComponentType, outputAccessor.Normalized));
+                        animChannel.OutScalarTangents.Add(GltfAnimationChannel.ReadScalarAt(
+                            outputData, outputStart + (k * 3 + 2) * keySize, outputAccessor.ComponentType, outputAccessor.Normalized));
+                    }
 
                     int baseOffset = isCubic
                         ? outputStart + (k * 3 + 1) * keySize

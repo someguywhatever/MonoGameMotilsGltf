@@ -399,7 +399,96 @@ Tests: 137 passed, 0 failed, 0 known gaps.
   keeps both files byte-identical, an edited geometry and material save appends to the
   buffer, keeps the URI and byte length, reloads every value and identity, and resaves
   byte-stable.
-Tests: 143 passed, 0 failed, 0 known gaps.
+- Checked by 1 new CPU test `DocumentSave_Gltf_GlbRoundTrip_ReloadsGeometryAndMaterials`:
+  `ShowcaseDemo03.glb` converts to a `.gltf` with a sidecar buffer, then back to a
+  GLB. Reload checks the model and loader counts, and every mesh vertex count,
+  index list, position, normal and UV, plus every material value and texture
+  reference.
+Tests: 144 passed, 0 failed, 0 known gaps.
+
+## Follow-up foundation fixes result
+
+These close the known limits listed in Phase 5, 6 and 7 at the end of the first redesign.
+
+- Loader tangents: `ReadVertices` now reads `TANGENT` (VEC4: xyz plus handedness).
+  A valid declared tangent is used as authored and the bitangent is
+  `cross(normal, tangent) * sign(w)`. A missing, zero or unreadable tangent still uses
+  the old normal/UV fallback. Core tangents from `RecalculateTangents` and edited
+  saves now survive a reload as values.
+- `GltfGeometryEdit.RecalculateNormals` now rewrites morph target normal deltas when
+  the target has both position and normal arrays. For each target it computes
+  area-weighted normals on base position + position delta and stores
+  `morphedNormal - newBaseNormal`. With weight 1 the morph normal equals the computed
+  morphed normal again.
+- Cubic tangents for pointer channels are stored, sampled and saved instead of zeros:
+  `GltfAnimationChannel.InScalarTangents`, `OutScalarTangents`, `InUvTangents` and
+  `OutUvTangents`. The loader fills them from the CUBICSPLINE slots, `Sample` uses
+  Hermite interpolation for scalar and UV channels, `GltfAnimationEdit` aligns them on
+  insert/remove/sort, and `SetScalarTangents` / `SetUvTangents` set key tangents.
+  `BuildPointerOutput` writes the stored tangents.
+- Animation runtime extras (not glTF data, not saved):
+  - `RuntimeAnimation.LoopMode` (`AnimationLoopMode`: `Loop`, `Once`, `PingPong`)
+    overrides the model-wide `RuntimeModel.LoopAnimation` per clip. Null keeps the
+    model setting. PingPong reflects at both clip ends.
+  - `RuntimeModel.CrossFadeAnimation(index, seconds)` blends from the previous clip's
+    frozen pose to the new clip. `IsCrossFading` reports the blend. Matching entries
+    interpolate: node translation/scale, rotation (slerp), morph weights, material
+    colour, UV transform (scalar step uses weight, vector lerps), and visibility
+    switches at half weight. Entries only in the new pose are used as is; entries only
+    in the old pose are dropped for the blend.
+  - `RuntimeAnimation.AddEvent(name, time, userData)`, `RemoveEvent`, `ClearEvents` and
+    `RuntimeModel.AnimationEvent` (fires `Action<RuntimeAnimation, RuntimeAnimationEvent>`)
+    raise timed markers as playback moves forward past their time, including loop
+    wraps (from previous to clip end, then 0 to new time). Events are not saved.
+- Debug overlay text pass: `GltfDebugOverlay` has `Font` (SpriteFont), `AddText(world,
+  text[, color])`, `TextCount`, `Clear` clears labels too, and `Draw` draws labels
+  through a lazily created `SpriteBatch` centred on the projected world anchor. Labels
+  behind the camera are skipped. `TryProjectText` is the CPU projection helper. The
+  line pass and state save/restore stay unchanged. Still not visually verified in a
+  GPU demo run.
+- Picking acceleration: `GltfTriangleTree` is a bounding volume hierarchy over a
+  mesh copy's triangles (leaf size 8, median split on the widest centroid axis).
+  `RuntimeModel` caches world positions, bounds and tree per mesh copy in
+  `RuntimeModel.Picking.cs`. Caches rebuild when the vertex/index arrays, copy world
+  matrix, mesh `GeometryVersion` (morph apply) or `_worldVersion` (node world change)
+  change. `RuntimeModel.PickTreeBuilds` is the tree build counter; `ClearPickCache`
+  runs on mesh update, mesh removal and resource release. All existing picking tests
+  pass unchanged; new comparison against brute force on a 128-triangle grid matches
+  triangle and distance and verifies cache reuse and rebuild on transform and morph.
+
+Covered by 8 new CPU tests: declared tangent load (with handedness), morph normal
+recompute, cubic scalar and UV tangent sampling and save/reload, per-clip loop modes
+(including ping-pong), crossfade pose blending, animation event firing across a loop,
+overlay text projection and label data, and both BVH picking comparisons. Tests: 152
+passed, 0 failed, 0 known gaps.
+
+## Released texture draw guard result
+
+No texture viewer demo exists in this workspace, so the close paths were checked in
+the Runtime itself:
+
+- `RuntimeModel.ReleaseGpuResources` now sets `IsGpuReleased = true` (public read-only)
+  and `ReleaseTextures` clears every mesh material and bone palette texture reference
+  (`RuntimeMesh.ClearReleasedTextureReferences`). A released model keeps no stale
+  texture pointers.
+- `GltfActor.Dispose` is idempotent, sets `IsDisposed`, releases the model resources,
+  and `Update` / all `Draw` overloads return without work after disposal. This covers
+  the actor close path and any direct draw after close.
+- `GltfRenderer.CanDrawModel(model)` returns false for released models. `Draw`,
+  `DrawPrepared`, `DrawMeshes`, `ApplyMaterialGlobals`, `RenderShadowMap` and actor
+  list collection skip released models. `GltfRuntime.DrawActor` and `FlushUpdates`
+  skip released models too. Actor removal and model switching already remove disposed
+  actors from the runtime list; disposing the runtime also disposes the renderer.
+- Texture binding is guarded: `GltfRenderer.IsTextureReady` checks `!IsDisposed`.
+  `BindGroupMaterial` binds only ready textures, replaces a released base map with
+  the default white texture, and turns the matching shader flags off when a map is
+  missing or disposed. Environment radiance/diffuse maps, the transmission backdrop,
+  shadow maps and diffuse-transmission flags use the same readiness check.
+- Checked by 1 new CPU test `Refine_ResourceOwnership_ReleasedModelIsNotDrawn`: a
+  loaded model is drawable, actor `Dispose` marks the actor and model released and
+  blocks draw, repeated disposal stays released, direct `ReleaseGpuResources` also
+  blocks draw, and a null texture is not ready. Tests: 153 passed, 0 failed,
+  0 known gaps.
 
 ## Phase 7 result
 
@@ -441,12 +530,12 @@ Animation helpers (`GltfAnimationEdit.cs`, `GltfDocument.Animation.cs`):
 Known limits of Phase 7:
 
 - Edited primitive save now writes `TANGENT` when `HasDeclaredTangents` is set, so
-  Core tangents from `RecalculateTangents` are no longer lost (fixed in the geometry
-  foundation work). The loader still computes tangents after reload.
-- `RecalculateNormals` does not change morph target normal deltas.
+  Core tangents from `RecalculateTangents` are no longer lost. The loader reads
+  declared tangent values too (follow-up fix).
+- `RecalculateNormals` now updates morph target normal deltas (follow-up fix).
 - Edited or added clips use one sampler per channel (no sampler sharing).
-- Cubicspline tangents for scalar pointer channels are written as zeros because
-  Core does not store them; weights cubic keeps the existing loader slot order.
+- Cubicspline tangents for scalar and UV pointer channels are stored and written
+  (follow-up fix); weights cubic keeps the existing loader slot order.
 - Removing a material or adding a target for an unknown node path is not part of
   Phase 7; save reports a clear error for channels with missing targets or keys.
 
@@ -497,8 +586,9 @@ moved vertices, option switches, selection hit copy and actor bounds, hierarchy 
 mesh/material/texture/animation reports.
 
 The GPU proof demo draws the overlay (`BasicEffect` lines) on OpenGL, Vulkan and DX12;
-selection and full overlay snapshots are part of the GPU proof result below. Still not
-covered: a text font pass. Selected subsets of geometry still use the existing
+selection and full overlay snapshots are part of the GPU proof result below. A text
+font pass was added in the follow-up fixes (`Font`, `AddText`, `Draw` text path) but
+has not been visually checked in a demo run. Selected subsets of geometry still use the existing
 `GltfRenderer.DrawPrepared`; the overlay adds highlights but no new render mode.
 
 ## Phase 5 result
@@ -552,8 +642,8 @@ camera movement and the `P` projection toggle. A click picks the mesh under the 
 with `GltfPicker`, logs the hit and draws a bounds and wireframe selection overlay.
 Enter plays or pauses animations; Space moves the camera up.
 
-Picking has no acceleration structure; every triangle of every tested copy is checked.
-Back faces are always hit.
+Picking now uses a cached per-copy `GltfTriangleTree` (follow-up fix). Back faces are
+still always hit.
 
 ## Phase 4 result
 

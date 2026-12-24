@@ -31,7 +31,11 @@ namespace MonoGame.Motils.Gltf.Core
         public List<Vector4> InColorTangents { get; set; } = new List<Vector4>();
         public List<Vector4> OutColorTangents { get; set; } = new List<Vector4>();
         public List<float> ScalarKeyframes { get; set; } = new List<float>();
+        public List<float> InScalarTangents { get; set; } = new List<float>();
+        public List<float> OutScalarTangents { get; set; } = new List<float>();
         public List<Vector2> UvKeyframes { get; set; } = new List<Vector2>();
+        public List<Vector2> InUvTangents { get; set; } = new List<Vector2>();
+        public List<Vector2> OutUvTangents { get; set; } = new List<Vector2>();
         public List<float[]> WeightKeyframes { get; set; } = new List<float[]>();
         public List<float[]> InWeightTangents { get; set; } = new List<float[]>();
         public List<float[]> OutWeightTangents { get; set; } = new List<float[]>();
@@ -323,6 +327,24 @@ namespace MonoGame.Motils.Gltf.Core
             float t1 = times[k + 1];
             float dt = t1 - t0;
             float t = (dt > 0) ? (time - t0) / dt : 0f;
+
+            if (channel.Interpolation == "CUBICSPLINE" &&
+                channel.OutUvTangents.Count > k && channel.InUvTangents.Count > k + 1)
+            {
+                float t2 = t * t;
+                float t3 = t2 * t;
+                float h00 = 2f * t3 - 3f * t2 + 1f;
+                float h10 = t3 - 2f * t2 + t;
+                float h01 = -2f * t3 + 3f * t2;
+                float h11 = t3 - t2;
+
+                Vector2 v0 = keys[k];
+                Vector2 outTan = channel.OutUvTangents[k];
+                Vector2 v1 = keys[k + 1];
+                Vector2 inTan = channel.InUvTangents[k + 1];
+                return h00 * v0 + h10 * dt * outTan + h01 * v1 + h11 * dt * inTan;
+            }
+
             return Vector2.Lerp(keys[k], keys[k + 1], t);
         }
 
@@ -345,6 +367,24 @@ namespace MonoGame.Motils.Gltf.Core
             float t1 = times[k + 1];
             float dt = t1 - t0;
             float t = (dt > 0) ? (time - t0) / dt : 0f;
+
+            if (channel.Interpolation == "CUBICSPLINE" &&
+                channel.OutScalarTangents.Count > k && channel.InScalarTangents.Count > k + 1)
+            {
+                float t2 = t * t;
+                float t3 = t2 * t;
+                float h00 = 2f * t3 - 3f * t2 + 1f;
+                float h10 = t3 - 2f * t2 + t;
+                float h01 = -2f * t3 + 3f * t2;
+                float h11 = t3 - t2;
+
+                float v0 = keys[k];
+                float outTan = channel.OutScalarTangents[k];
+                float v1 = keys[k + 1];
+                float inTan = channel.InScalarTangents[k + 1];
+                return h00 * v0 + h10 * dt * outTan + h01 * v1 + h11 * dt * inTan;
+            }
+
             return keys[k] + (keys[k + 1] - keys[k]) * t;
         }
 

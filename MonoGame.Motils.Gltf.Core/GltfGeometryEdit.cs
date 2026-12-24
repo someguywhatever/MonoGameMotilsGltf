@@ -99,7 +99,9 @@ namespace MonoGame.Motils.Gltf.Core
 
         // Area-weighted vertex normals from the triangles. Vertices that share a position
         // by index get a smooth normal; split vertices stay hard edged. Vertices that no
-        // triangle uses get a zero normal. Morph target normals stay unchanged.
+        // triangle uses get a zero normal. A morph target that has both position and
+        // normal deltas gets its normal deltas rewritten against the new base normals:
+        // the delta is the morphed normal at weight 1 minus the new base normal.
         public static void RecalculateNormals(GltfDocumentPrimitive primitive)
         {
             if (primitive == null) throw new ArgumentNullException(nameof(primitive));
@@ -138,6 +140,34 @@ namespace MonoGame.Motils.Gltf.Core
                 GltfVertex v = vertices[i];
                 v.Normal = NormalizeOrZero(normals[i]);
                 vertices[i] = v;
+            }
+
+            if (primitive.MorphTargets != null)
+            {
+                foreach (GltfMorphTarget target in primitive.MorphTargets)
+                {
+                    if (target?.Positions == null || target.Normals == null) continue;
+                    if (target.Positions.Length != vertices.Length || target.Normals.Length != vertices.Length)
+                        continue;
+
+                    var morphNormals = new Vector3[vertices.Length];
+                    for (int t = 0; t + 2 < indices.Length; t += 3)
+                    {
+                        int ia = indices[t];
+                        int ib = indices[t + 1];
+                        int ic = indices[t + 2];
+                        Vector3 pa = vertices[ia].Position + target.Positions[ia];
+                        Vector3 pb = vertices[ib].Position + target.Positions[ib];
+                        Vector3 pc = vertices[ic].Position + target.Positions[ic];
+                        Vector3 face = Vector3.Cross(pb - pa, pc - pa);
+                        morphNormals[ia] += face;
+                        morphNormals[ib] += face;
+                        morphNormals[ic] += face;
+                    }
+
+                    for (int i = 0; i < vertices.Length; i++)
+                        target.Normals[i] = NormalizeOrZero(morphNormals[i]) - vertices[i].Normal;
+                }
             }
 
             primitive.HasDeclaredNormals = true;

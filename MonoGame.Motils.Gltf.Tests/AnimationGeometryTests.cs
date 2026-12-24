@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using MonoGame.Motils.Gltf.Core;
 using MonoGame.Motils.Gltf.Runtime;
+using Microsoft.Xna.Framework;
 using Matrix = System.Numerics.Matrix4x4;
 using Vector3 = System.Numerics.Vector3;
 using Vector4 = System.Numerics.Vector4;
@@ -37,6 +38,12 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Animation_Save_PointerChannel_RoundTrips", AnimationSavePointer);
             Harness.Run("Animation_Save_EditedClip_KeepsUntouchedClips", () => AnimationSaveEditedClip(root, models, tempDir));
             Harness.Run("Runtime_UpdateAnimations_RebuildsClips", RuntimeUpdateAnimations);
+            Harness.Run("Geometry_Tangent_LoaderUsesDeclaredValues", GeometryDeclaredTangentsLoad);
+            Harness.Run("Geometry_RecalculateNormals_UpdatesMorphNormals", GeometryNormalsMorphDeltas);
+            Harness.Run("Animation_CubicScalarAndUvTangents_SampleAndRoundTrip", AnimationCubicTangents);
+            Harness.Run("Runtime_PerClipLoopModes", RuntimePerClipLoopModes);
+            Harness.Run("Runtime_CrossFadeBlendsPoses", RuntimeCrossFadePose);
+            Harness.Run("Runtime_AnimationEventsFire", RuntimeAnimationEvents);
         }
 
         // ---- geometry ----------------------------------------------------------------------
@@ -692,6 +699,254 @@ namespace MonoGame.Motils.Gltf.Tests
             model.UpdateAnimations(doc);
             Assert.Equal(0, model.Animations.Count, "no clips");
             Assert.Equal(-1, model.CurrentAnimationIndex, "no current clip");
+        }
+
+        // ---- extra foundation tests ---------------------------------------------------------
+
+        private static void GeometryDeclaredTangentsLoad()
+        {
+            GltfDocument doc = NewQuadDocument("tangent", out GltfDocumentNode node, out GltfDocumentPrimitive primitive);
+            _ = node;
+            GltfVertex[] vertices = (GltfVertex[])primitive.Vertices.Clone();
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                GltfVertex v = vertices[i];
+                v.Tangent = Vector3.UnitY;
+                v.BiTangent = Vector3.UnitX; // Cross(UnitZ, UnitY) is -X, so this needs handedness -1.
+                vertices[i] = v;
+            }
+            primitive.HasDeclaredTangents = true;
+            doc.SetPrimitiveGeometry(primitive.Id, vertices, (int[])primitive.Indices.Clone(), primitive.MorphTargets);
+
+            Directory.CreateDirectory(_tempDir);
+            string path = Path.Combine(_tempDir, "declared-tangents.glb");
+            doc.SaveGlb(path);
+
+            GltfModel reloaded = new GltfLoader().Load(path);
+            GltfMesh mesh = reloaded.Meshes[0];
+            Assert.True(mesh.HasDeclaredTangents, "declared tangent flag reloads");
+            GltfVertex back = mesh.Vertices[0];
+            AssertClose(back.Tangent.X, 0f, 1e-4f, "saved tangent X");
+            AssertClose(back.Tangent.Y, 1f, 1e-4f, "loader uses the saved tangent Y");
+            AssertClose(back.Tangent.Z, 0f, 1e-4f, "saved tangent Z");
+            AssertClose(back.BiTangent.X, 1f, 1e-4f, "handedness -1 gives bitangent +X");
+            AssertClose(back.BiTangent.Y, 0f, 1e-4f, "bitangent Y");
+            AssertClose(back.BiTangent.Z, 0f, 1e-4f, "bitangent Z");
+        }
+
+        private static void GeometryNormalsMorphDeltas()
+        {
+            GltfDocumentPrimitive primitive = QuadPrimitive();
+            primitive.MorphTargets = new List<GltfMorphTarget>
+            {
+                new GltfMorphTarget
+                {
+                    Name = "lift",
+                    Positions = new[]
+                    {
+                        Vector3.Zero, Vector3.Zero,
+                        new Vector3(0f, 0f, 1f), new Vector3(0f, 0f, 1f)
+                    },
+                    Normals = new Vector3[4]
+                }
+            };
+
+            GltfGeometryEdit.RecalculateNormals(primitive);
+
+            Vector3 expected = Vector3.Normalize(new Vector3(0f, -2f, 4f));
+            for (int i = 0; i < primitive.Vertices.Length; i++)
+            {
+                GltfVertex v = primitive.Vertices[i];
+                AssertClose(v.Normal.X, 0f, 1e-4f, $"vertex {i} base normal X");
+                AssertClose(v.Normal.Y, 0f, 1e-4f, $"vertex {i} base normal Y");
+                AssertClose(v.Normal.Z, 1f, 1e-4f, $"vertex {i} base normal Z");
+
+                Vector3 morphed = v.Normal + primitive.MorphTargets[0].Normals[i];
+                AssertClose(morphed.X, expected.X, 1e-4f, $"vertex {i} morph normal X");
+                AssertClose(morphed.Y, expected.Y, 1e-4f, $"vertex {i} morph normal Y");
+                AssertClose(morphed.Z, expected.Z, 1e-4f, $"vertex {i} morph normal Z");
+            }
+        }
+
+        private static void AnimationCubicTangents()
+        {
+            var animation = new GltfAnimation { Name = "Cubic" };
+            var rotation = new GltfAnimationChannel
+            {
+                Pointer = "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/rotation",
+                PointerMaterial = 0,
+                PointerIsUvTransform = true,
+                PointerUvSlot = "BaseColor",
+                PointerUvComponent = 1,
+                Interpolation = GltfAnimationEdit.CubicSpline
+            };
+            animation.Channels.Add(rotation);
+            GltfAnimationEdit.InsertKey(animation, rotation, 0f, 0f);
+            GltfAnimationEdit.InsertKey(animation, rotation, 1f, 1f);
+            Assert.Equal(2, rotation.InScalarTangents.Count, "scalar tangent list follows keys");
+            GltfAnimationEdit.SetScalarTangents(animation, rotation, 0, 0f, 4f);
+            GltfAnimationEdit.SetScalarTangents(animation, rotation, 1, -4f, 0f);
+
+            GltfPoseEntry scalar = animation.Sample(0.5f, false).Entries
+                .FirstOrDefault(e => e.Kind == GltfPoseEntryKind.UvTransform && e.UvComponent == 1);
+            Assert.NotNull(scalar, "scalar UV pointer sampled");
+            AssertClose(scalar.Scalar, 1.5f, 1e-4f, "cubic scalar uses its tangents, not linear 0.5");
+
+            var offset = new GltfAnimationChannel
+            {
+                Pointer = "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
+                PointerMaterial = 0,
+                PointerIsUvTransform = true,
+                PointerUvSlot = "BaseColor",
+                PointerUvComponent = 0,
+                Interpolation = GltfAnimationEdit.CubicSpline
+            };
+            animation.Channels.Add(offset);
+            GltfAnimationEdit.InsertKey(animation, offset, 0f, new Vector3(0f, 0f, 0f));
+            GltfAnimationEdit.InsertKey(animation, offset, 1f, new Vector3(1f, 1f, 0f));
+            Assert.Equal(2, offset.InUvTangents.Count, "UV tangent list follows keys");
+            GltfAnimationEdit.SetUvTangents(animation, offset, 0, System.Numerics.Vector2.Zero, new System.Numerics.Vector2(4f, 0f));
+            GltfAnimationEdit.SetUvTangents(animation, offset, 1, new System.Numerics.Vector2(-4f, 0f), System.Numerics.Vector2.Zero);
+
+            GltfPoseEntry uv = animation.Sample(0.5f, false).Entries
+                .FirstOrDefault(e => e.Kind == GltfPoseEntryKind.UvTransform && e.UvComponent == 0);
+            Assert.NotNull(uv, "UV vector pointer sampled");
+            AssertClose(uv.UvVector.X, 1.5f, 1e-4f, "cubic UV X uses its tangents");
+            AssertClose(uv.UvVector.Y, 0.5f, 1e-4f, "cubic UV Y with zero tangents stays linear");
+
+            // Save and reload keeps the scalar tangents instead of writing zeros.
+            GltfDocument doc = GltfDocument.CreateNew("cubic");
+            doc.AddNode("Root");
+            GltfAnimation clip = doc.AddAnimation("CubicVisibility");
+            var visibility = new GltfAnimationChannel
+            {
+                Pointer = "/nodes/0/extensions/KHR_node_visibility/visible",
+                PointerIsVisibility = true,
+                PointerNodeIndex = 0,
+                Interpolation = GltfAnimationEdit.CubicSpline
+            };
+            clip.Channels.Add(visibility);
+            GltfAnimationEdit.InsertKey(clip, visibility, 0f, 0f);
+            GltfAnimationEdit.InsertKey(clip, visibility, 1f, 1f);
+            GltfAnimationEdit.SetScalarTangents(clip, visibility, 0, 0f, 4f);
+            GltfAnimationEdit.SetScalarTangents(clip, visibility, 1, -4f, 0f);
+
+            Directory.CreateDirectory(_tempDir);
+            string path = Path.Combine(_tempDir, "cubic-scalar-tangents.glb");
+            doc.SaveGlb(path);
+
+            GltfModel reloaded = new GltfLoader().Load(path);
+            GltfAnimationChannel back = reloaded.Animations[0].Channels[0];
+            Assert.Equal(2, back.InScalarTangents.Count, "scalar in tangents reload");
+            Assert.Equal(2, back.OutScalarTangents.Count, "scalar out tangents reload");
+            AssertClose(back.OutScalarTangents[0], 4f, 1e-4f, "key 0 out tangent is not zero");
+            AssertClose(back.InScalarTangents[1], -4f, 1e-4f, "key 1 in tangent is not zero");
+            GltfDocument reloadedDoc = GltfDocument.Load(path);
+            Assert.True(File.ReadAllBytes(path).SequenceEqual(reloadedDoc.ToGlbBytes()),
+                "cubic scalar tangents save byte stable");
+        }
+
+        private static RuntimeModel RuntimeModelWithTwoClips(out RuntimeNode node)
+        {
+            GltfDocument doc = GltfDocument.CreateNew("runtime-anim");
+            doc.AddNode("Root");
+
+            GltfAnimation first = doc.AddAnimation("A");
+            GltfAnimationChannel firstChannel = GltfAnimationEdit.AddChannel(first, 0, "translation");
+            GltfAnimationEdit.InsertKey(first, firstChannel, 0f, new Vector3(0f, 0f, 0f));
+            GltfAnimationEdit.InsertKey(first, firstChannel, 2f, new Vector3(20f, 0f, 0f));
+
+            GltfAnimation second = doc.AddAnimation("B");
+            GltfAnimationChannel secondChannel = GltfAnimationEdit.AddChannel(second, 0, "translation");
+            GltfAnimationEdit.InsertKey(second, secondChannel, 0f, new Vector3(100f, 0f, 0f));
+            GltfAnimationEdit.InsertKey(second, secondChannel, 2f, new Vector3(120f, 0f, 0f));
+
+            var model = new RuntimeModel("runtime-anim");
+            node = new RuntimeNode { Name = "Root" };
+            model.AddNode(node);
+            model.UpdateAnimations(doc);
+            return model;
+        }
+
+        private static GameTime Seconds(float seconds) =>
+            new GameTime(TimeSpan.Zero, TimeSpan.FromSeconds(seconds));
+
+        private static void RuntimePerClipLoopModes()
+        {
+            RuntimeModel model = RuntimeModelWithTwoClips(out RuntimeNode node);
+            model.LoopAnimation = false;
+            model.Animations[0].LoopMode = AnimationLoopMode.Loop;
+            model.PlayAnimation(0);
+            model.Update(Seconds(2.5f));
+            Assert.True(model.IsAnimationPlaying, "clip loop override keeps playing past the clip end");
+            AssertClose(model.AnimationTime, 0.5f, 1e-3f, "clip loop override wraps to 0.5");
+            AssertClose(node.Translation.X, 5f, 1e-2f, "wrapped clip pose follows the wrapped time");
+
+            model.LoopAnimation = true;
+            model.Animations[1].LoopMode = AnimationLoopMode.Once;
+            model.PlayAnimation(1);
+            model.Update(Seconds(3f));
+            Assert.True(!model.IsAnimationPlaying, "clip once override stops at the clip end");
+            AssertClose(model.AnimationTime, 2f, 1e-3f, "clip once override clamps to the duration");
+            AssertClose(node.Translation.X, 120f, 1e-2f, "once clip holds its last pose");
+
+            model.Animations[0].LoopMode = AnimationLoopMode.PingPong;
+            model.PlayAnimation(0);
+            model.Update(Seconds(2.5f));
+            AssertClose(model.AnimationTime, 1.5f, 1e-3f, "ping-pong reflects off the clip end");
+            model.Update(Seconds(1f));
+            AssertClose(model.AnimationTime, 0.5f, 1e-3f, "ping-pong plays backward");
+            model.Update(Seconds(1f));
+            AssertClose(model.AnimationTime, 0.5f, 1e-3f, "ping-pong reflects off zero");
+        }
+
+        private static void RuntimeCrossFadePose()
+        {
+            RuntimeModel model = RuntimeModelWithTwoClips(out RuntimeNode node);
+            model.LoopAnimation = false;
+            model.SelectAnimation(0);
+            model.SeekAnimation(1f);
+            AssertClose(node.Translation.X, 10f, 1e-2f, "old clip at time 1");
+
+            model.CrossFadeAnimation(1, 1f);
+            Assert.True(model.IsCrossFading, "crossfade starts");
+
+            model.Update(Seconds(0f));
+            AssertClose(node.Translation.X, 10f, 1e-2f, "blend starts on the old pose");
+
+            model.Update(Seconds(0.5f));
+            AssertClose(node.Translation.X, 57.5f, 1e-2f, "halfway blends old pose 10 with new pose 105");
+
+            model.Update(Seconds(0.5f));
+            AssertClose(node.Translation.X, 110f, 1e-2f, "blend ends on the new clip pose");
+            Assert.True(!model.IsCrossFading, "crossfade finish clears the blend");
+        }
+
+        private static void RuntimeAnimationEvents()
+        {
+            RuntimeModel model = RuntimeModelWithTwoClips(out _);
+            model.LoopAnimation = true;
+            RuntimeAnimation clip = model.Animations[0];
+            clip.AddEvent("half", 0.5f, "payload");
+            clip.AddEvent("late", 1.5f);
+
+            var fired = new List<string>();
+            model.AnimationEvent += (animation, marker) => fired.Add($"{animation.Name}:{marker.Name}:{marker.UserData}");
+            model.PlayAnimation(0);
+
+            model.Update(Seconds(0.6f));
+            Assert.Equal(1, fired.Count, "event at 0.5 fires once");
+            Assert.Equal("A:half:payload", fired[0], "event carries name and user data");
+
+            model.Update(Seconds(0.6f));
+            Assert.Equal(1, fired.Count, "no event between 0.6 and 1.2");
+
+            model.Update(Seconds(1.0f));
+            Assert.Equal(2, fired.Count, "loop wrap fires the event it crosses near the clip end");
+            Assert.Equal("A:late:", fired[1], "second event fires at 1.5");
+
+            model.Update(Seconds(0.4f));
+            Assert.Equal(3, fired.Count, "event fires again after the wrap");
         }
     }
 }

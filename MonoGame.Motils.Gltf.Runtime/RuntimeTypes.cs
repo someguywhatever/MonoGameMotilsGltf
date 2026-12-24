@@ -256,6 +256,9 @@ namespace MonoGame.Motils.Gltf.Runtime
         public VertexPositionColorNormalTextureTangentWeights[] MorphBaseVertices { get; set; }
         public bool MorphDirty { get; set; }
 
+        // Bumped when morphed vertices change, so pick acceleration caches rebuild.
+        internal int GeometryVersion { get; private set; }
+
         public bool HasMorphTargets => MorphTargets != null && MorphTargets.Count > 0;
 
         public RuntimeNode MeshNode { get; set; }
@@ -460,6 +463,33 @@ namespace MonoGame.Motils.Gltf.Runtime
         public float MetallicFactor { get; set; } = 0.1f;
         public float RoughnessFactor { get; set; } = 0.5f;
         public float EmissiveFactor { get; set; }
+
+        // Drops every material and palette texture reference after their uses are
+        // released, so a stale reference cannot reach a draw call.
+        public void ClearReleasedTextureReferences()
+        {
+            BaseColorTexture = null;
+            NormalTexture = null;
+            MetallicRoughnessTexture = null;
+            EmissiveTexture = null;
+            OcclusionTexture = null;
+            SpecularTexture = null;
+            SpecularWeightTexture = null;
+            ClearcoatTexture = null;
+            ClearcoatRoughnessTexture = null;
+            ClearcoatNormalTexture = null;
+            SheenColorTexture = null;
+            SheenRoughnessTexture = null;
+            AnisotropyTexture = null;
+            IridescenceTexture = null;
+            ThicknessTexture = null;
+            DiffuseTransmissionColorTexture = null;
+            DiffuseTransmissionFactorTexture = null;
+            TransmissionTexture = null;
+            SpecGlossTexture = null;
+            BonePaletteTexture = null;
+            _bonePaletteData = null;
+        }
 
         public Texture2D BaseColorTexture { get; set; }
         public Texture2D NormalTexture { get; set; }
@@ -816,6 +846,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                 }
             }
 
+            GeometryVersion++;
             MorphDirty = false;
             return count;
         }

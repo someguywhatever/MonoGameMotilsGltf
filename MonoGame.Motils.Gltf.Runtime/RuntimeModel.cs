@@ -6,6 +6,35 @@ using Microsoft.Xna.Framework.Graphics;
 
 namespace MonoGame.Motils.Gltf.Runtime
 {
+    // Per-clip loop behavior. A clip with LoopMode set overrides RuntimeModel.LoopAnimation.
+    public enum AnimationLoopMode
+    {
+        Loop,
+        Once,
+        PingPong
+    }
+
+    // A timed marker on one runtime clip. Events are a Runtime feature, not glTF data.
+    public sealed class RuntimeAnimationEvent
+    {
+        public string Name { get; set; }
+
+        // Clip-local time, the same time base as RuntimeAnimation.StartTime and Duration.
+        public float Time { get; set; }
+        public object UserData { get; set; }
+
+        public RuntimeAnimationEvent()
+        {
+        }
+
+        public RuntimeAnimationEvent(string name, float time, object userData = null)
+        {
+            Name = name;
+            Time = time;
+            UserData = userData;
+        }
+    }
+
     // A runtime clip wraps the Core sampler. Sampling is pure and stays in Core.
     public class RuntimeAnimation
     {
@@ -14,6 +43,26 @@ namespace MonoGame.Motils.Gltf.Runtime
         public float Duration { get; set; }
         public GltfAnimation Source { get; set; }
         public List<GltfAnimationChannel> Channels => Source?.Channels;
+
+        // Null uses the model-wide LoopAnimation setting. Loop, Once and PingPong are
+        // per-clip overrides.
+        public AnimationLoopMode? LoopMode { get; set; }
+
+        public List<RuntimeAnimationEvent> Events { get; } = new List<RuntimeAnimationEvent>();
+
+        // Adds a timed event and keeps the list sorted by time.
+        public RuntimeAnimationEvent AddEvent(string name, float time, object userData = null)
+        {
+            var marker = new RuntimeAnimationEvent(name, time, userData);
+            int index = 0;
+            while (index < Events.Count && Events[index].Time <= time) index++;
+            Events.Insert(index, marker);
+            return marker;
+        }
+
+        public bool RemoveEvent(RuntimeAnimationEvent marker) => marker != null && Events.Remove(marker);
+
+        public void ClearEvents() => Events.Clear();
 
         public RuntimeAnimation()
         {
@@ -59,6 +108,14 @@ namespace MonoGame.Motils.Gltf.Runtime
         private float _animationTime;
         private bool _animationPlaying;
         private float _animationSpeed = 1f;
+        private int _animationDirection = 1;
+
+        // Crossfade state: the old clip is sampled at its frozen time while the new clip
+        // fades in. Blend weight goes from 0 to 1 as _fadeRemaining reaches zero.
+        private RuntimeAnimation _fadeAnimation;
+        private float _fadeTime;
+        private float _fadeDuration;
+        private float _fadeRemaining;
 
         public MaterialRequirements ModelRequirements { get; set; } = MaterialRequirements.None;
         public bool TransmissionEnabled { get; set; }
@@ -132,6 +189,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             _meshes.RemoveAt(index);
             for (int i = index; i < _meshes.Count; i++) _meshes[i].MeshIndex = i;
             _hasTransmissiveKnown = false;
+            ClearPickCache();
             PruneGeometryBuffers();
             return true;
         }
@@ -315,6 +373,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                     released++;
                 }
                 mesh.OwnedTextures.Clear();
+                mesh.ClearReleasedTextureReferences();
             }
 
             _textures.Clear();
@@ -323,11 +382,17 @@ namespace MonoGame.Motils.Gltf.Runtime
                 Log.Line($"[textures] released {released} texture use(s) with '{_name}'");
         }
 
+        // True after ReleaseGpuResources. A released model holds no texture uses and is
+        // not drawn. Load the document again to get a fresh model.
+        public bool IsGpuReleased { get; private set; }
+
         public void ReleaseGpuResources()
         {
             // Updates queued before release must not create GPU objects after the model
             // has handed its resources back.
             _pendingUpdates.Clear();
+            ClearPickCache();
+            IsGpuReleased = true;
             ReleaseGeometryBuffers();
             ReleaseTextures();
         }
@@ -363,7 +428,9 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         private void UpdateNodeWorldTransformOnly(RuntimeNode node)
         {
+            Matrix previous = node.WorldTransform;
             node.UpdateWorldTransform();
+            if (!node.WorldTransform.Equals(previous)) _worldVersion++;
             foreach (RuntimeNode child in node.Children)
                 UpdateNodeWorldTransformOnly(child);
         }
@@ -517,9 +584,16 @@ namespace MonoGame.Motils.Gltf.Runtime
         public bool IsAnimationPlaying => _animationPlaying;
         public float AnimationTime => _animationTime;
 
+        // Raises when playback moves forward past a clip event time. Event markers live on
+        // RuntimeAnimation.Events and are not saved in the glTF file.
+        public event Action<RuntimeAnimation, RuntimeAnimationEvent> AnimationEvent;
+
         // True (default) makes playback wrap at the clip end. False stops playback at
-        // the clip end and keeps the last frame.
+        // the clip end and keeps the last frame. A clip's LoopMode overrides this.
         public bool LoopAnimation { get; set; } = true;
+
+        // True while CrossFadeAnimation blends from the previous clip to the new clip.
+        public bool IsCrossFading => _fadeRemaining > 0f && _fadeAnimation != null;
 
         public int CurrentAnimationIndex =>
             _animations.Count == 0 ? -1 : Math.Clamp(_currentAnimation, 0, _animations.Count - 1);
@@ -527,6 +601,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         public void RewindAnimation()
         {
             _animationTime = 0f;
+            _animationDirection = 1;
         }
 
         public void SeekAnimation(float time)
@@ -534,7 +609,9 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (_animations.Count == 0) return;
 
             RuntimeAnimation animation = _animations[CurrentAnimationIndex];
+            ClearCrossFade();
             _animationTime = FitAnimationTime(animation, time);
+            _animationDirection = 1;
             UpdateAnimationCore(animation);
         }
 
@@ -543,8 +620,10 @@ namespace MonoGame.Motils.Gltf.Runtime
         {
             if (index < 0 || index >= _animations.Count) return;
 
+            ClearCrossFade();
             _currentAnimation = index;
             _animationTime = 0f;
+            _animationDirection = 1;
             UpdateAnimationCore(_animations[_currentAnimation]);
         }
 
@@ -552,9 +631,38 @@ namespace MonoGame.Motils.Gltf.Runtime
         {
             if (index < 0 || index >= _animations.Count) return;
 
+            ClearCrossFade();
             _currentAnimation = index;
             _animationTime = 0f;
+            _animationDirection = 1;
             _animationPlaying = true;
+        }
+
+        // Starts a new clip and blends the previous clip's current pose into it over
+        // duration seconds. The old clip holds its time during the blend. A duration of
+        // zero or less is the same as PlayAnimation.
+        public void CrossFadeAnimation(int index, float duration)
+        {
+            if (index < 0 || index >= _animations.Count) return;
+            if (duration <= 0f) { PlayAnimation(index); return; }
+
+            RuntimeAnimation previous = _animations.Count > 0 ? _animations[CurrentAnimationIndex] : null;
+            _fadeAnimation = previous;
+            _fadeTime = _animationTime;
+            _fadeDuration = duration;
+            _fadeRemaining = previous != null ? duration : 0f;
+
+            _currentAnimation = index;
+            _animationTime = 0f;
+            _animationDirection = 1;
+            _animationPlaying = true;
+        }
+
+        private void ClearCrossFade()
+        {
+            _fadeAnimation = null;
+            _fadeRemaining = 0f;
+            _fadeDuration = 0f;
         }
 
         public void StopAnimation()
@@ -567,14 +675,25 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (_animations.Count == 0) return;
 
             RuntimeAnimation animation = _animations[CurrentAnimationIndex];
-            if (!LoopAnimation)
+            if (EffectiveLoopMode(animation) == AnimationLoopMode.Once)
             {
                 float duration = animation?.Duration ?? 0f;
                 // A finished non-loop clip starts again from the beginning.
-                if (duration <= 0f || _animationTime >= duration) _animationTime = 0f;
+                if (duration <= 0f || _animationTime >= duration)
+                {
+                    _animationTime = 0f;
+                    _animationDirection = 1;
+                }
             }
 
             _animationPlaying = true;
+        }
+
+        // LoopAnimation is the model-wide default. A clip's LoopMode overrides it.
+        private AnimationLoopMode EffectiveLoopMode(RuntimeAnimation animation)
+        {
+            if (animation?.LoopMode != null) return animation.LoopMode.Value;
+            return LoopAnimation ? AnimationLoopMode.Loop : AnimationLoopMode.Once;
         }
 
         public void Update(GameTime gameTime)
@@ -585,33 +704,96 @@ namespace MonoGame.Motils.Gltf.Runtime
 
             RuntimeAnimation animation = _animations[CurrentAnimationIndex];
             float duration = animation?.Duration ?? 0f;
-            _animationTime += dt * _animationSpeed;
+            float previous = _animationTime;
+            AnimationLoopMode mode = EffectiveLoopMode(animation);
+            float step = dt * _animationSpeed;
+            bool wrapped = false;
+            bool forward = true;
 
-            if (LoopAnimation)
+            if (mode == AnimationLoopMode.Loop)
             {
+                _animationTime += step;
+                if (duration > 0f && (_animationTime >= duration || _animationTime < 0f)) wrapped = true;
                 _animationTime = FitAnimationTime(animation, _animationTime);
             }
-            else if (_animationTime >= duration)
+            else if (mode == AnimationLoopMode.PingPong && duration > 0f)
             {
-                _animationTime = duration;
-                _animationPlaying = false;
+                _animationTime += step * _animationDirection;
+                if (_animationTime > duration)
+                {
+                    _animationTime = duration - (_animationTime - duration);
+                    _animationDirection = -1;
+                }
+
+                if (_animationTime < 0f)
+                {
+                    _animationTime = -_animationTime;
+                    _animationDirection = 1;
+                }
+
+                _animationTime = Math.Clamp(_animationTime, 0f, duration);
+                forward = _animationDirection > 0;
             }
-            else if (_animationTime < 0f)
+            else if (mode == AnimationLoopMode.Once)
+            {
+                _animationTime += step;
+                if (_animationTime >= duration)
+                {
+                    _animationTime = Math.Max(0f, duration);
+                    _animationPlaying = false;
+                }
+                else if (_animationTime < 0f)
+                {
+                    _animationTime = 0f;
+                }
+            }
+            else
             {
                 _animationTime = 0f;
             }
 
+            if (_fadeRemaining > 0f)
+            {
+                _fadeRemaining = Math.Max(0f, _fadeRemaining - Math.Abs(dt));
+                if (_fadeRemaining <= 0f) _fadeAnimation = null;
+            }
+
+            if (mode != AnimationLoopMode.PingPong || forward)
+                FireEvents(animation, previous, _animationTime, duration, wrapped);
+
             UpdateAnimationCore(animation);
         }
 
-        // Runtime animation time stays in [0, duration): looping wraps it, non-looping
-        // clamps it to the clip end.
+        // Fires clip events crossed by forward playback. A loop wrap fires events from
+        // previous to the clip end, then from 0 to the new time.
+        private void FireEvents(RuntimeAnimation animation, float previous, float current, float duration, bool wrapped)
+        {
+            if (animation?.Events == null || animation.Events.Count == 0) return;
+            Action<RuntimeAnimation, RuntimeAnimationEvent> handler = AnimationEvent;
+            if (handler == null) return;
+
+            if (current > previous)
+            {
+                foreach (RuntimeAnimationEvent marker in animation.Events)
+                    if (marker.Time > previous && marker.Time <= current) handler(animation, marker);
+            }
+
+            if (!wrapped) return;
+
+            foreach (RuntimeAnimationEvent marker in animation.Events)
+                if (marker.Time > previous && marker.Time <= duration) handler(animation, marker);
+            foreach (RuntimeAnimationEvent marker in animation.Events)
+                if (marker.Time >= 0f && marker.Time <= current) handler(animation, marker);
+        }
+
+        // Runtime animation time stays in [0, duration): looping wraps it, PingPong and
+        // Once clamp it to the clip range.
         private float FitAnimationTime(RuntimeAnimation animation, float time)
         {
             float duration = animation?.Duration ?? 0f;
             if (duration <= 0f) return 0f;
 
-            if (LoopAnimation)
+            if (EffectiveLoopMode(animation) == AnimationLoopMode.Loop)
             {
                 float wrapped = time % duration;
                 return wrapped < 0f ? wrapped + duration : wrapped;
@@ -625,8 +807,118 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (animation?.Source == null) return;
 
             RestoreRestPose();
-            ApplySampledPose(animation.Source.Sample(_animationTime, LoopAnimation));
+            bool loop = EffectiveLoopMode(animation) == AnimationLoopMode.Loop;
+            GltfPose pose = animation.Source.Sample(_animationTime, loop);
+
+            if (_fadeRemaining > 0f && _fadeAnimation?.Source != null && _fadeDuration > 0f)
+            {
+                float weight = 1f - Math.Clamp(_fadeRemaining / _fadeDuration, 0f, 1f);
+                bool oldLoop = EffectiveLoopMode(_fadeAnimation) == AnimationLoopMode.Loop;
+                GltfPose oldPose = _fadeAnimation.Source.Sample(_fadeTime, oldLoop);
+                pose = BlendPoses(oldPose, pose, weight);
+            }
+
+            ApplySampledPose(pose);
             UpdateWorldTransforms();
+        }
+
+        // Blends two sampled poses. Entries that hit the same target (node path, morph
+        // channel, material colour or UV component) interpolate; an entry only in the new
+        // pose is used as is, and an entry only in the old pose is dropped.
+        private static GltfPose BlendPoses(GltfPose from, GltfPose to, float weight)
+        {
+            weight = Math.Clamp(weight, 0f, 1f);
+            if (from == null || weight >= 1f) return to;
+
+            var result = new GltfPose
+            {
+                AnimationIndex = to?.AnimationIndex ?? -1,
+                Time = to?.Time ?? 0f
+            };
+            if (to == null) return result;
+
+            var fromByKey = new Dictionary<string, GltfPoseEntry>();
+            foreach (GltfPoseEntry entry in from.Entries)
+            {
+                string key = PoseKey(entry);
+                if (key != null && !fromByKey.ContainsKey(key)) fromByKey[key] = entry;
+            }
+
+            foreach (GltfPoseEntry entry in to.Entries)
+            {
+                string key = PoseKey(entry);
+                if (key != null && fromByKey.TryGetValue(key, out GltfPoseEntry old))
+                    result.Entries.Add(BlendPoseEntry(old, entry, weight));
+                else
+                    result.Entries.Add(entry);
+            }
+
+            return result;
+        }
+
+        private static string PoseKey(GltfPoseEntry entry)
+        {
+            switch (entry.Kind)
+            {
+                case GltfPoseEntryKind.NodeTransform:
+                    return "T|" + entry.NodeIndex + "|" + entry.Path;
+                case GltfPoseEntryKind.NodeVisibility:
+                    return "V|" + entry.NodeIndex;
+                case GltfPoseEntryKind.MorphWeights:
+                    return "W|" + (entry.Channel?.NodeIndex ?? -1);
+                case GltfPoseEntryKind.MaterialColor:
+                    return "C|" + entry.MaterialIndex;
+                case GltfPoseEntryKind.UvTransform:
+                    return "U|" + entry.MaterialIndex + "|" + entry.UvSlot + "|" + entry.UvComponent;
+                default:
+                    return null;
+            }
+        }
+
+        private static GltfPoseEntry BlendPoseEntry(GltfPoseEntry from, GltfPoseEntry to, float weight)
+        {
+            var result = new GltfPoseEntry
+            {
+                Kind = to.Kind,
+                Channel = to.Channel,
+                NodeIndex = to.NodeIndex,
+                MaterialIndex = to.MaterialIndex,
+                Path = to.Path,
+                UvSlot = to.UvSlot,
+                UvComponent = to.UvComponent
+            };
+
+            switch (to.Kind)
+            {
+                case GltfPoseEntryKind.NodeTransform:
+                    if (to.Path == "rotation")
+                        result.Rotation = System.Numerics.Quaternion.Slerp(from.Rotation, to.Rotation, weight);
+                    else
+                        result.Vector = System.Numerics.Vector3.Lerp(from.Vector, to.Vector, weight);
+                    break;
+                case GltfPoseEntryKind.NodeVisibility:
+                    result.Scalar = weight < 0.5f ? from.Scalar : to.Scalar;
+                    break;
+                case GltfPoseEntryKind.MorphWeights:
+                    {
+                        float[] a = from.Weights ?? Array.Empty<float>();
+                        float[] b = to.Weights ?? Array.Empty<float>();
+                        int length = Math.Min(a.Length, b.Length);
+                        var weights = new float[length];
+                        for (int i = 0; i < length; i++) weights[i] = a[i] + (b[i] - a[i]) * weight;
+                        result.Weights = weights;
+                    }
+                    break;
+                case GltfPoseEntryKind.MaterialColor:
+                    result.Color = System.Numerics.Vector4.Lerp(from.Color, to.Color, weight);
+                    break;
+                case GltfPoseEntryKind.UvTransform:
+                    result.UvVector = System.Numerics.Vector2.Lerp(from.UvVector, to.UvVector, weight);
+                    result.Scalar = from.Scalar + (to.Scalar - from.Scalar) * weight;
+                    break;
+            }
+
+            return result;
         }
 
         // Applies one sampled pose to the runtime nodes, meshes and materials. Sampling itself

@@ -403,8 +403,8 @@ namespace MonoGame.Motils.Gltf.Runtime
         {
             int applied = 0;
             foreach (GltfActor actor in _actors)
-                if (actor?.Model != null) applied += actor.Model.ApplyPendingUpdates();
-            if (CurrentActor != null && !_actors.Contains(CurrentActor))
+                if (actor?.Model != null && !actor.Model.IsGpuReleased) applied += actor.Model.ApplyPendingUpdates();
+            if (CurrentActor != null && !_actors.Contains(CurrentActor) && !CurrentActor.Model.IsGpuReleased)
                 applied += CurrentActor.Model.ApplyPendingUpdates();
             return applied;
         }
@@ -491,7 +491,7 @@ namespace MonoGame.Motils.Gltf.Runtime
 
         internal void DrawActor(GltfActor actor)
         {
-            if (_disposed || actor?.Model == null) return;
+            if (_disposed || actor?.Model == null || actor.Model.IsGpuReleased) return;
 
             if (_framePending)
             {

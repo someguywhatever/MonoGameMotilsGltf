@@ -54,6 +54,7 @@ namespace MonoGame.Motils.Gltf.Tests
 
             Harness.Run("DocumentSave_Unedited_IsByteIdentical", SaveUneditedIsByteIdentical);
             Harness.Run("DocumentSave_Gltf_LosslessAndEdited_Reload", SaveGltfLosslessAndEdited);
+            Harness.Run("DocumentSave_Gltf_GlbRoundTrip_ReloadsGeometryAndMaterials", SaveGltfConvertRoundTrip);
             Harness.Run("DocumentSave_UnknownRootExtension_Survives", SaveUnknownRootExtension);
             Harness.Run("DocumentSave_NewDocument_SavesMinimalGlb", SaveNewDocument);
             Harness.Run("DocumentSave_NodeTransform_OnlyThatNodeChanges", SaveNodeTransformOnly);
@@ -1684,6 +1685,98 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.True(File.ReadAllBytes(resavePath).SequenceEqual(editedJsonBytes), "resaved .gltf JSON changed bytes");
             Assert.True(File.ReadAllBytes(Path.Combine(resaveFolder, binName)).SequenceEqual(editedBin),
                 "resaved .gltf buffer changed bytes");
+        }
+
+        private static void SaveGltfConvertRoundTrip()
+        {
+            // GLB -> .gltf -> GLB: geometry and materials must reload intact.
+            string glbPath = PathOf(Showcase);
+            GltfDocument original = GltfDocument.Load(glbPath);
+            GltfModel originalModel = original.Model;
+            AssertValid(original, "original GLB");
+
+            string gltfPath = Temp("gltf-roundtrip/converted.gltf");
+            original.SaveGltf(gltfPath);
+
+            string binPath = Path.Combine(Path.GetDirectoryName(gltfPath), "converted.bin");
+            Assert.True(File.Exists(gltfPath), "GLB to .gltf wrote the JSON file");
+            Assert.True(File.Exists(binPath), "GLB to .gltf wrote the sidecar buffer");
+            JsonObject gltfRoot = JsonNode.Parse(Encoding.UTF8.GetString(File.ReadAllBytes(gltfPath))).AsObject();
+            Assert.Equal("converted.bin", gltfRoot["buffers"][0]["uri"].GetValue<string>(),
+                "converted .gltf names its sidecar buffer");
+            Assert.Equal((int)new FileInfo(binPath).Length, gltfRoot["buffers"][0]["byteLength"].GetValue<int>(),
+                "converted .gltf byteLength matches the sidecar");
+
+            GltfDocument gltfDoc = GltfDocument.Load(gltfPath);
+            AssertValid(gltfDoc, "converted .gltf");
+            Assert.Equal(originalModel.DescribeCounts("counts"), gltfDoc.Model.DescribeCounts("counts"),
+                "counts after GLB to .gltf");
+
+            // Convert the .gltf document back to a GLB file.
+            string backPath = Temp("gltf-roundtrip/back.glb");
+            gltfDoc.SaveGlb(backPath);
+            GltfDocument back = GltfDocument.Load(backPath);
+            AssertValid(back, "GLB after .gltf round trip");
+            GltfModel backModel = back.Model;
+            Assert.Equal(originalModel.DescribeCounts("counts"), backModel.DescribeCounts("counts"),
+                "counts after .gltf to GLB");
+            Assert.Equal(new GltfLoader().Load(glbPath).DescribeCounts("counts"),
+                new GltfLoader().Load(backPath).DescribeCounts("counts"),
+                "loader counts after .gltf round trip");
+
+            // Geometry: same mesh count, vertex counts, indices, positions, normals and UVs.
+            Assert.Equal(originalModel.Meshes.Count, backModel.Meshes.Count, "mesh count after round trip");
+            Assert.True(originalModel.Meshes.Count > 0, "Showcase must have meshes");
+            for (int m = 0; m < originalModel.Meshes.Count; m++)
+            {
+                GltfMesh a = originalModel.Meshes[m];
+                GltfMesh b = backModel.Meshes[m];
+                Assert.Equal(a.Vertices.Length, b.Vertices.Length, $"mesh {m} vertex count");
+                Assert.True(a.Indices.SequenceEqual(b.Indices), $"mesh {m} indices changed");
+                for (int v = 0; v < a.Vertices.Length; v++)
+                {
+                    GltfVertex va = a.Vertices[v];
+                    GltfVertex vb = b.Vertices[v];
+                    Assert.Close(va.Position.X, vb.Position.X, 1e-5f, $"mesh {m} vertex {v} position X");
+                    Assert.Close(va.Position.Y, vb.Position.Y, 1e-5f, $"mesh {m} vertex {v} position Y");
+                    Assert.Close(va.Position.Z, vb.Position.Z, 1e-5f, $"mesh {m} vertex {v} position Z");
+                    Assert.Close(va.Normal.X, vb.Normal.X, 1e-5f, $"mesh {m} vertex {v} normal X");
+                    Assert.Close(va.Normal.Y, vb.Normal.Y, 1e-5f, $"mesh {m} vertex {v} normal Y");
+                    Assert.Close(va.Normal.Z, vb.Normal.Z, 1e-5f, $"mesh {m} vertex {v} normal Z");
+                    Assert.Close(va.TextureCoordinate.X, vb.TextureCoordinate.X, 1e-5f, $"mesh {m} vertex {v} UV X");
+                    Assert.Close(va.TextureCoordinate.Y, vb.TextureCoordinate.Y, 1e-5f, $"mesh {m} vertex {v} UV Y");
+                }
+            }
+
+            // Materials: same count, values and texture references.
+            Assert.Equal(originalModel.Materials.Count, backModel.Materials.Count, "material count after round trip");
+            Assert.True(originalModel.Materials.Count > 0, "Showcase must have materials");
+            for (int i = 0; i < originalModel.Materials.Count; i++)
+            {
+                GltfMaterial a = originalModel.Materials[i];
+                GltfMaterial b = backModel.Materials[i];
+                Assert.Equal(a.Name, b.Name, $"material {i} name");
+                Assert.Close(a.BaseColorFactor.X, b.BaseColorFactor.X, 1e-5f, $"material {i} base color R");
+                Assert.Close(a.BaseColorFactor.Y, b.BaseColorFactor.Y, 1e-5f, $"material {i} base color G");
+                Assert.Close(a.BaseColorFactor.Z, b.BaseColorFactor.Z, 1e-5f, $"material {i} base color B");
+                Assert.Close(a.BaseColorFactor.W, b.BaseColorFactor.W, 1e-5f, $"material {i} base color A");
+                Assert.Close(a.MetallicFactor, b.MetallicFactor, 1e-5f, $"material {i} metallic");
+                Assert.Close(a.RoughnessFactor, b.RoughnessFactor, 1e-5f, $"material {i} roughness");
+                Assert.Close(a.EmissiveColor.X, b.EmissiveColor.X, 1e-5f, $"material {i} emissive R");
+                Assert.Close(a.EmissiveColor.Y, b.EmissiveColor.Y, 1e-5f, $"material {i} emissive G");
+                Assert.Close(a.EmissiveColor.Z, b.EmissiveColor.Z, 1e-5f, $"material {i} emissive B");
+                Assert.Equal(a.AlphaMode, b.AlphaMode, $"material {i} alpha mode");
+                Assert.Close(a.AlphaCutoff, b.AlphaCutoff, 1e-5f, $"material {i} alpha cutoff");
+                Assert.Equal(a.IsDoubleSided, b.IsDoubleSided, $"material {i} double sided");
+                Assert.Equal(a.BaseColorTexture?.TextureIndex ?? -1, b.BaseColorTexture?.TextureIndex ?? -1,
+                    $"material {i} base color texture");
+                Assert.Equal(a.NormalTexture?.TextureIndex ?? -1, b.NormalTexture?.TextureIndex ?? -1,
+                    $"material {i} normal texture");
+                Assert.Equal(a.MetallicRoughnessTexture?.TextureIndex ?? -1, b.MetallicRoughnessTexture?.TextureIndex ?? -1,
+                    $"material {i} metallic roughness texture");
+                Assert.Equal(a.EmissiveTexture?.TextureIndex ?? -1, b.EmissiveTexture?.TextureIndex ?? -1,
+                    $"material {i} emissive texture");
+            }
         }
 
         private static void SaveUnknownRootExtension()

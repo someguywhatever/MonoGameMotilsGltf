@@ -29,6 +29,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Refine_ResourceOwnership_ReleaseDropsPendingUpdates", ReleaseDropsUpdates);
             Harness.Run("Refine_ResourceOwnership_GeometryUpdateKeepsSiblingAndReload", GeometryUpdateOwnership);
             Harness.Run("Refine_ResourceOwnership_StructuralEditReloadsCleanly", StructuralReload);
+            Harness.Run("Refine_ResourceOwnership_ReleasedModelIsNotDrawn", ReleasedModelNotDrawn);
             Harness.Run("Refine_Inspection_MeshSelectionBoundsAndDocumentReports", InspectionExtras);
         }
 
@@ -273,6 +274,37 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.True(reloaded.Nodes.Any(n => n.Name == "RefineExtraNode"), "the added node exists after reload");
             Assert.Equal(model.Nodes.Count, doc.Nodes.Count - 1, "old model kept its node count before release");
             reloaded.ReleaseGpuResources();
+        }
+
+        private static void ReleasedModelNotDrawn()
+        {
+            GltfDocument doc = GltfDocument.Load(RigPath);
+            var loader = new GLTFLoader(null);
+
+            RuntimeModel model = loader.LoadCpu(doc);
+            Assert.True(GltfRenderer.CanDrawModel(model), "a loaded model is drawable");
+            Assert.True(!model.IsGpuReleased, "a new model is not released");
+
+            var actor = new GltfActor(model);
+            Assert.True(!actor.IsDisposed, "a new actor is not disposed");
+            actor.Dispose();
+            Assert.True(actor.IsDisposed, "actor reports disposed after Dispose");
+            Assert.True(model.IsGpuReleased, "actor Dispose releases the model GPU resources");
+            Assert.True(!GltfRenderer.CanDrawModel(model), "a model released by actor Dispose is not drawn");
+            actor.Dispose();
+            Assert.True(!GltfRenderer.CanDrawModel(model), "a second actor Dispose keeps the model released");
+
+            RuntimeModel direct = loader.LoadCpu(doc);
+            Assert.True(GltfRenderer.CanDrawModel(direct), "second model is drawable before release");
+            direct.ReleaseGpuResources();
+            Assert.True(direct.IsGpuReleased, "direct ReleaseGpuResources marks the model released");
+            Assert.True(!GltfRenderer.CanDrawModel(direct), "a directly released model is not drawn");
+
+            Assert.True(!GltfRenderer.IsTextureReady(null), "a null texture is not ready");
+            direct.ReleaseGpuResources();
+            Assert.True(direct.IsGpuReleased, "repeated release stays released");
+            _ = actor;
+            _ = model;
         }
 
         // ---- inspection ----------------------------------------------------------------------
