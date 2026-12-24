@@ -79,6 +79,12 @@ namespace MonoGame.Motils.Gltf.Core
 
             int[] animationIds = ReadIntArray(store?["animations"]);
             for (int i = 0; i < Model.Animations.Count; i++) Model.Animations[i].EditId = Take(animationIds, i);
+
+            int[] skinIds = ReadIntArray(store?["skins"]);
+            for (int i = 0; i < Model.Skins.Count; i++) Model.Skins[i].EditId = Take(skinIds, i);
+
+            int[] lightIds = ReadIntArray(store?["lights"]);
+            for (int i = 0; i < Model.Lights.Count; i++) Model.Lights[i].EditId = Take(lightIds, i);
         }
 
         private JsonObject GetStoredEditIds()
@@ -103,7 +109,10 @@ namespace MonoGame.Motils.Gltf.Core
                 ["materials"] = IntArray(Model.Materials.Select(m => m.EditId)),
                 ["textures"] = IntArray(Model.Textures.Select(t => t.EditId)),
                 ["images"] = IntArray(Model.Images.Select(i => i.EditId)),
-                ["animations"] = IntArray(Model.Animations.Select(a => a.EditId))
+                ["animations"] = IntArray(Model.Animations.Select(a => a.EditId)),
+                ["skins"] = IntArray(Model.Skins.Select(s => s.EditId)),
+                // Save and reload order lights by node index, so the map uses the same order.
+                ["lights"] = IntArray(Model.Lights.OrderBy(l => l?.NodeIndex ?? int.MaxValue).Select(l => l.EditId))
             };
         }
 
@@ -111,13 +120,18 @@ namespace MonoGame.Motils.Gltf.Core
         // An unedited document loaded from a file without identities keeps its bytes.
         private void SaveEditorIdentity(SaveContext ctx)
         {
-            JsonObject map = BuildEditIdMap();
             JsonObject existing = GetStoredEditIds();
 
+            // An untouched document keeps its stored map, also when an older map has
+            // fewer sections (for example no skins or lights yet).
+            if (existing != null && !_identityChanged && !ctx.JsonChanged && !ctx.BinChanged) return;
+
+            JsonObject map = BuildEditIdMap();
             if (existing != null && JsonNode.DeepEquals(existing, map)) return;
 
             bool hasIds = _nodes.Count > 0 || _meshes.Count > 0 || Model.Materials.Count > 0 ||
-                          Model.Textures.Count > 0 || Model.Images.Count > 0 || Model.Animations.Count > 0;
+                          Model.Textures.Count > 0 || Model.Images.Count > 0 || Model.Animations.Count > 0 ||
+                          Model.Skins.Count > 0 || Model.Lights.Count > 0;
             if (existing == null && (!hasIds || !(ctx.JsonChanged || ctx.BinChanged || _identityChanged))) return;
 
             if (ctx.Root["extras"] is not JsonObject extras)

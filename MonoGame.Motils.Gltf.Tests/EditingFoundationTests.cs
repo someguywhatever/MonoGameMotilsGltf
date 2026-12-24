@@ -163,6 +163,8 @@ namespace MonoGame.Motils.Gltf.Tests
             ids.AddRange(doc.Model.Textures.Select(t => t.EditId));
             ids.AddRange(doc.Model.Images.Select(i => i.EditId));
             ids.AddRange(doc.Model.Animations.Select(a => a.EditId));
+            ids.AddRange(doc.Model.Skins.Select(s => s.EditId));
+            ids.AddRange(doc.Model.Lights.Select(l => l.EditId));
             return ids;
         }
 
@@ -184,6 +186,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.True(reloaded.Meshes.Select(m => m.EditId).SequenceEqual(doc.Meshes.Select(m => m.EditId)), "mesh EditIds");
             Assert.True(reloaded.Materials.Select(m => m.EditId).SequenceEqual(doc.Materials.Select(m => m.EditId)), "material EditIds");
             Assert.True(reloaded.Model.Animations.Select(a => a.EditId).SequenceEqual(doc.Model.Animations.Select(a => a.EditId)), "animation EditIds");
+            Assert.True(reloaded.Model.Skins.Select(s => s.EditId).SequenceEqual(doc.Model.Skins.Select(s => s.EditId)), "skin EditIds");
 
             int newId = reloaded.AddNode("AfterReload").EditId;
             Assert.True(!allBefore.Contains(newId), "a new object does not reuse an old EditId");
@@ -728,6 +731,19 @@ namespace MonoGame.Motils.Gltf.Tests
             skin.JointIndices[0] = originalJoint;
             Assert.True(!model.CheckDocumentSync(doc).NeedsReload, "restoring the skin restores the bound state");
 
+            // Skin inverse bind matrix value change with the same count: reload.
+            int skinIndex = doc.Model.Skins.IndexOf(skin);
+            Matrix4x4[] originalMatrices = skin.InverseBindMatrices.ToArray();
+            Matrix4x4 movedMatrix = Matrix4x4.CreateTranslation(0f, -3f, 0f);
+            doc.SetSkinInverseBindMatrices(skinIndex,
+                new[] { movedMatrix }.Concat(originalMatrices.Skip(1)).ToArray());
+            RuntimeDocumentSyncResult matrixResult = model.CheckDocumentSync(doc);
+            Assert.True(matrixResult.NeedsReload, "a skin bind matrix value change requires a reload");
+            Assert.True(matrixResult.ReloadReasons.Any(r => r.Contains("skin")),
+                "reason names the bind matrix change: " + string.Join("; ", matrixResult.ReloadReasons));
+            doc.SetSkinInverseBindMatrices(skinIndex, originalMatrices);
+            Assert.True(!model.CheckDocumentSync(doc).NeedsReload, "restoring the bind matrices restores the bound state");
+
             // Material assignment change: reload.
             GltfDocument dm = LoadRig();
             int secondMaterial = dm.DuplicateMaterial(0, "SecondMaterial");
@@ -740,6 +756,32 @@ namespace MonoGame.Motils.Gltf.Tests
             Assert.True(assignment.NeedsReload, "a material assignment change requires a reload");
             Assert.True(assignment.ReloadReasons.Any(r => r.Contains("material assignment")),
                 "reason names the material assignment: " + string.Join("; ", assignment.ReloadReasons));
+
+            // Light value and node link change: reload.
+            GltfDocument lightDoc = LoadShowcase();
+            RuntimeModel lightModel = new GLTFLoader(null).LoadCpu(lightDoc);
+            Assert.True(lightModel.CheckDocumentSync(lightDoc).CanUpdateInPlace, "showcase binds for light sync");
+            GltfLight light = lightDoc.Model.Lights.First();
+            int lightIndex = lightDoc.Model.Lights.IndexOf(light);
+            float originalIntensity = light.Intensity;
+            light.Intensity = originalIntensity + 0.5f;
+            RuntimeDocumentSyncResult lightValue = lightModel.CheckDocumentSync(lightDoc);
+            Assert.True(lightValue.NeedsReload, "a light value change requires a reload");
+            Assert.True(lightValue.ReloadReasons.Any(r => r.Contains("light")),
+                "reason names the light value change: " + string.Join("; ", lightValue.ReloadReasons));
+            light.Intensity = originalIntensity;
+            Assert.True(!lightModel.CheckDocumentSync(lightDoc).NeedsReload, "restoring the light value restores the bound state");
+
+            int originalLightNode = light.NodeIndex;
+            GltfDocumentNode freeNode = lightDoc.Nodes.First(n =>
+                lightDoc.Model.Lights.All(l => l.NodeIndex != n.Index));
+            lightDoc.SetLightNode(lightIndex, freeNode.Id);
+            RuntimeDocumentSyncResult lightNode = lightModel.CheckDocumentSync(lightDoc);
+            Assert.True(lightNode.NeedsReload, "a light node link change requires a reload");
+            Assert.True(lightNode.ReloadReasons.Any(r => r.Contains("light")),
+                "reason names the light node change: " + string.Join("; ", lightNode.ReloadReasons));
+            lightDoc.SetLightNode(lightIndex, lightDoc.Nodes[originalLightNode].Id);
+            Assert.True(!lightModel.CheckDocumentSync(lightDoc).NeedsReload, "restoring the light node restores the bound state");
         }
     }
 }

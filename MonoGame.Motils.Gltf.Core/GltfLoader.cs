@@ -156,7 +156,7 @@ namespace MonoGame.Motils.Gltf.Core
             return (root, buffers);
         }
 
-        private static byte[] LoadBufferUri(string uri, string basePath, string label)
+        internal static byte[] LoadBufferUri(string uri, string basePath, string label)
         {
             if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {

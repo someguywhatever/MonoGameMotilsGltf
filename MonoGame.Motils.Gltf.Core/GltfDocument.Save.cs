@@ -9,11 +9,11 @@ using Matrix = System.Numerics.Matrix4x4;
 
 namespace MonoGame.Motils.Gltf.Core
 {
-    // Lossless GLB save for GltfDocument.
+    // Lossless save for GltfDocument: GLB and .gltf.
     // Rule (INITIAL_RULES.md, rule 4): an untouched item keeps its original JSON and its
     // original bytes. An edited or added item is rebuilt. Generated data (normals, tangents,
     // UV1 mirror, weights, alpha) is written only for edited primitives.
-    // A save with no changes returns the original file bytes exactly.
+    // A save with no changes in the same format returns the original file bytes exactly.
     public sealed partial class GltfDocument
     {
         // Validates and builds the complete GLB first, writes it to a temporary file next to
@@ -60,9 +60,105 @@ namespace MonoGame.Motils.Gltf.Core
 
         public byte[] ToGlbBytes(bool compact = false)
         {
+            SaveBuild build = BuildSave(compact);
+            JsonObject root = build.Root;
+            byte[] binBytes = build.Bin;
+
+            if (!_originalIsGltf && !build.Changed && _originalBytes != null)
+                return (byte[])_originalBytes.Clone();
+
+            // A GLB embeds buffer 0 and names no URI for it. A document loaded from a .gltf
+            // file is converted here, so its buffer 0 URI is dropped.
+            if (build.BinChanged || build.Compacted || _originalIsGltf)
+                SetBuffer(root, binBytes.Length, null);
+
+            return WriteGlb(root, binBytes);
+        }
+
+        // Saves the document as a .gltf file plus its buffer file. Buffer 0 keeps its
+        // source form: a relative URI writes the buffer file relative to the .gltf folder,
+        // and a data URI stays embedded. A document without a buffer gets a sidecar
+        // <name>.bin file when it has binary data. A save with no changes writes the
+        // original .gltf bytes exactly and leaves the buffer file untouched when it stays
+        // in the same folder. With compact true, unused accessors and bufferViews are
+        // dropped, like the GLB save. A failed save leaves the old files untouched and
+        // removes the temporary files.
+        public void SaveGltf(string filePath, bool compact = false)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentNullException(nameof(filePath));
+
+            string fullPath = Path.GetFullPath(filePath);
+            string folder = Path.GetDirectoryName(fullPath) ?? string.Empty;
+            Directory.CreateDirectory(folder);
+
+            SaveBuild build = BuildSave(compact);
+            bool reuseOriginal = _originalIsGltf && !build.Changed && _originalBytes != null;
+            string bufferUri = ReadGltfBufferUri();
+
+            byte[] jsonBytes;
+            string binTargetPath = null;
+            byte[] binBytes = build.Bin;
+            bool writeBin = false;
+
+            if (reuseOriginal)
+            {
+                jsonBytes = (byte[])_originalBytes.Clone();
+                if (_originalBin != null && IsRelativeFileUri(bufferUri))
+                {
+                    binTargetPath = Path.GetFullPath(Path.Combine(folder, Uri.UnescapeDataString(bufferUri)));
+                    if (!string.Equals(OriginalBufferPath(bufferUri), binTargetPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        binBytes = _originalBin;
+                        writeBin = true;
+                    }
+                }
+            }
+            else
+            {
+                JsonObject root = build.Root;
+                bool hasBuffer = root["buffers"] is JsonArray buffers && buffers.Count > 0;
+
+                if (!string.IsNullOrEmpty(bufferUri) && bufferUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (hasBuffer || binBytes.Length > 0)
+                        SetBuffer(root, binBytes.Length, RewriteDataUri(bufferUri, binBytes));
+                }
+                else if (hasBuffer || binBytes.Length > 0)
+                {
+                    if (!string.IsNullOrEmpty(bufferUri) && !IsRelativeFileUri(bufferUri))
+                        throw new NotSupportedException(
+                            $"Cannot save buffer URI '{bufferUri}'. Use a relative file URI or a data URI.");
+                    string outputUri = string.IsNullOrEmpty(bufferUri)
+                        ? Path.GetFileNameWithoutExtension(fullPath) + ".bin"
+                        : bufferUri;
+                    binTargetPath = Path.GetFullPath(Path.Combine(folder, Uri.UnescapeDataString(outputUri)));
+                    SetBuffer(root, binBytes.Length, outputUri);
+                    bool sameFile = _originalIsGltf && !string.IsNullOrEmpty(bufferUri) &&
+                        string.Equals(OriginalBufferPath(bufferUri), binTargetPath, StringComparison.OrdinalIgnoreCase);
+                    writeBin = !(sameFile && !build.BinChanged && !build.Compacted);
+                }
+
+                jsonBytes = Encoding.UTF8.GetBytes(root.ToJsonString());
+            }
+
+            WriteGltfFiles(fullPath, jsonBytes, writeBin ? binTargetPath : null, binBytes);
+        }
+
+        private sealed class SaveBuild
+        {
+            public JsonObject Root;
+            public byte[] Bin;
+            public bool BinChanged;
+            public bool Compacted;
+            public bool Changed;
+        }
+
+        // Shared save pass for GLB and .gltf: validates, clones the source JSON, keeps the
+        // original buffer bytes and appends rebuilt data. An unchanged document reports
+        // Changed false so the caller can reuse the original bytes for its own format.
+        private SaveBuild BuildSave(bool compact)
+        {
             EnsureValidForSave();
-            if (_originalBytes == null && SourcePath != null)
-                throw new NotSupportedException("Lossless save is implemented for GLB input files only. Convert the file to GLB first.");
 
             var root = RootJson != null ? (JsonObject)RootJson.DeepClone() : new JsonObject();
             if (root["asset"] == null) root["asset"] = new JsonObject { ["version"] = "2.0" };
@@ -77,6 +173,7 @@ namespace MonoGame.Motils.Gltf.Core
             ctx.Bin.Write(originalBin, 0, originalBin.Length);
 
             ctx.MeshIndexMap = SaveMeshes(ctx);
+            SaveLights(ctx);
             SaveNodes(ctx);
             SaveSkins(ctx);
             SaveNodeReferences(ctx);
@@ -86,19 +183,111 @@ namespace MonoGame.Motils.Gltf.Core
             SaveMaterials(ctx);
             SaveImages(ctx);
 
-            if (ctx.BinChanged) UpdateBuffer(root, (int)ctx.Bin.Length);
             SaveEditorIdentity(ctx);
 
-            if (!ctx.JsonChanged && !ctx.BinChanged && _originalBytes != null)
-                return (byte[])_originalBytes.Clone();
-
+            bool untouched = !ctx.JsonChanged && !ctx.BinChanged;
             byte[] binBytes = ctx.Bin.ToArray();
-            if (compact)
+            bool compacted = false;
+            if (compact && !untouched)
             {
                 binBytes = CompactBuffers(root, binBytes);
-                if (binBytes.Length > 0) UpdateBuffer(root, binBytes.Length);
+                compacted = true;
             }
-            return WriteGlb(root, binBytes);
+
+            return new SaveBuild
+            {
+                Root = root,
+                Bin = binBytes,
+                BinChanged = ctx.BinChanged,
+                Compacted = compacted,
+                Changed = !untouched || compacted
+            };
+        }
+
+        private string ReadGltfBufferUri()
+        {
+            if (RootJson?["buffers"] is not JsonArray buffers || buffers.Count == 0) return null;
+            if (buffers[0] is not JsonObject buffer) return null;
+            return ReadString(buffer["uri"]);
+        }
+
+        private string OriginalBufferPath(string uri)
+        {
+            if (SourcePath == null || !IsRelativeFileUri(uri)) return null;
+            string folder = Path.GetDirectoryName(SourcePath) ?? string.Empty;
+            return Path.GetFullPath(Path.Combine(folder, Uri.UnescapeDataString(uri)));
+        }
+
+        // Writes the buffer file first, then the .gltf JSON file. Both go through a
+        // temporary file next to the destination; a failed save removes the temporary files.
+        private static void WriteGltfFiles(string jsonPath, byte[] jsonBytes, string binPath, byte[] binBytes)
+        {
+            string jsonTemp = null;
+            string binTemp = null;
+            try
+            {
+                if (binPath != null)
+                {
+                    string binFolder = Path.GetDirectoryName(binPath);
+                    if (!string.IsNullOrEmpty(binFolder)) Directory.CreateDirectory(binFolder);
+                    binTemp = binPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    File.WriteAllBytes(binTemp, binBytes);
+                }
+
+                jsonTemp = jsonPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllBytes(jsonTemp, jsonBytes);
+
+                if (binTemp != null)
+                {
+                    File.Move(binTemp, binPath, overwrite: true);
+                    binTemp = null;
+                }
+                File.Move(jsonTemp, jsonPath, overwrite: true);
+                jsonTemp = null;
+            }
+            catch
+            {
+                try { if (binTemp != null && File.Exists(binTemp)) File.Delete(binTemp); }
+                catch { }
+                try { if (jsonTemp != null && File.Exists(jsonTemp)) File.Delete(jsonTemp); }
+                catch { }
+                throw;
+            }
+        }
+
+        private static bool IsRelativeFileUri(string uri)
+        {
+            if (string.IsNullOrEmpty(uri)) return false;
+            if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return false;
+            if (uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) return false;
+            if (uri.IndexOf("://", StringComparison.Ordinal) >= 0) return false;
+            return !Path.IsPathRooted(uri);
+        }
+
+        private static string RewriteDataUri(string originalUri, byte[] bytes)
+        {
+            int comma = originalUri.IndexOf(',');
+            string header = comma > 0 ? originalUri.Substring(0, comma) : "data:application/octet-stream";
+            if (header.IndexOf(";base64", StringComparison.OrdinalIgnoreCase) < 0) header += ";base64";
+            return header + "," + Convert.ToBase64String(bytes);
+        }
+
+        private static void SetBuffer(JsonObject root, int byteLength, string uri)
+        {
+            if (root["buffers"] is not JsonArray buffers)
+            {
+                buffers = new JsonArray();
+                root["buffers"] = buffers;
+            }
+            if (buffers.Count == 0) buffers.Add(new JsonObject());
+            if (buffers[0] is not JsonObject buffer)
+            {
+                buffer = new JsonObject();
+                buffers[0] = buffer;
+            }
+            if (uri == null) buffer.Remove("uri");
+            else buffer["uri"] = uri;
+            buffer["byteLength"] = byteLength;
         }
 
         // ---- save context ------------------------------------------------------------------
@@ -111,6 +300,8 @@ namespace MonoGame.Motils.Gltf.Core
             public bool JsonChanged;
             public bool BinChanged;
             public Dictionary<int, int> MeshIndexMap;
+            public Dictionary<int, int> NodeLightSlots;
+            public bool RemoveNodeLightLinks;
 
             public JsonArray Accessors => (JsonArray)(Root["accessors"] ??= new JsonArray());
             public JsonArray BufferViews => (JsonArray)(Root["bufferViews"] ??= new JsonArray());
@@ -725,6 +916,38 @@ namespace MonoGame.Motils.Gltf.Core
                     ext["KHR_node_visibility"] = vis;
                 }
                 vis["visible"] = node.IsVisible;
+                ctx.JsonChanged = true;
+            }
+
+            // KHR_lights_punctual: the node names one light by its table slot.
+            JsonObject nodeExtensions = json["extensions"] as JsonObject;
+            JsonObject nodePunctual = nodeExtensions?["KHR_lights_punctual"] as JsonObject;
+            int lightSlot = ctx.NodeLightSlots != null &&
+                            ctx.NodeLightSlots.TryGetValue(node.Index, out int mappedLight) ? mappedLight : -1;
+            if (lightSlot >= 0)
+            {
+                if (ReadInt(nodePunctual?["light"]) != lightSlot)
+                {
+                    if (json["extensions"] is not JsonObject ext)
+                    {
+                        ext = new JsonObject();
+                        json["extensions"] = ext;
+                    }
+                    if (ext["KHR_lights_punctual"] is not JsonObject lightExt)
+                    {
+                        lightExt = new JsonObject();
+                        ext["KHR_lights_punctual"] = lightExt;
+                    }
+                    lightExt["light"] = lightSlot;
+                    EnsureExtensionUsed(ctx, "KHR_lights_punctual");
+                    ctx.JsonChanged = true;
+                }
+            }
+            else if (ctx.RemoveNodeLightLinks && nodePunctual != null && nodePunctual["light"] != null)
+            {
+                nodePunctual.Remove("light");
+                if (nodePunctual.Count == 0) nodeExtensions.Remove("KHR_lights_punctual");
+                if (nodeExtensions.Count == 0) json.Remove("extensions");
                 ctx.JsonChanged = true;
             }
 
@@ -1773,24 +1996,216 @@ namespace MonoGame.Motils.Gltf.Core
             return bytes;
         }
 
-        // ---- buffers and GLB container -----------------------------------------------------
+        // ---- lights ------------------------------------------------------------------------
 
-        private static void UpdateBuffer(JsonObject root, int byteLength)
+        // Rebuilds the KHR_lights_punctual table only when a light was added, removed or
+        // edited. Untouched source entries keep their JSON and table slot. The node links
+        // written by PatchNodeJson use the same slot map.
+        private void SaveLights(SaveContext ctx)
         {
-            if (root["buffers"] is not JsonArray buffers)
+            JsonObject rootExtensions = ctx.Root["extensions"] as JsonObject;
+            JsonObject rootPunctual = rootExtensions?["KHR_lights_punctual"] as JsonObject;
+            JsonArray sourceLights = rootPunctual?["lights"] as JsonArray;
+
+            int count = Model.Lights.Count;
+            var slots = new int[count];
+            for (int i = 0; i < count; i++) slots[i] = -1;
+
+            var table = new JsonArray();
+            bool needsRebuild = sourceLights == null && count > 0;
+            var usersBySource = new Dictionary<int, List<int>>();
+            for (int i = 0; i < count; i++)
             {
-                buffers = new JsonArray();
-                root["buffers"] = buffers;
+                GltfLight light = Model.Lights[i];
+                if (light == null) throw new InvalidOperationException($"Light {i} is null.");
+                int source = light.SourceLightIndex;
+                if (sourceLights != null && source >= 0 && source < sourceLights.Count)
+                {
+                    if (!usersBySource.TryGetValue(source, out List<int> users))
+                        usersBySource[source] = users = new List<int>();
+                    users.Add(i);
+                }
+                else
+                {
+                    needsRebuild = true;
+                }
             }
-            if (buffers.Count == 0) buffers.Add(new JsonObject());
-            if (buffers[0] is not JsonObject buffer)
+
+            if (sourceLights != null)
             {
-                buffer = new JsonObject();
-                buffers[0] = buffer;
+                for (int s = 0; s < sourceLights.Count; s++)
+                {
+                    if (!usersBySource.TryGetValue(s, out List<int> users))
+                    {
+                        if (_loadedLightSources.Contains(s))
+                        {
+                            // The light that used this entry was removed.
+                            needsRebuild = true;
+                            continue;
+                        }
+                        // A source table entry that no node used stays in place with its slot.
+                        table.Add(sourceLights[s]?.DeepClone());
+                        continue;
+                    }
+
+                    int firstIndex = users[0];
+                    GltfLight first = Model.Lights[firstIndex];
+                    JsonObject slotJson = sourceLights[s] is JsonObject sourceJson
+                        ? (JsonObject)sourceJson.DeepClone()
+                        : new JsonObject();
+                    bool slotChanged = sourceLights[s] is not JsonObject || LightChanged(first, slotJson, s);
+                    if (slotChanged) WriteLight(slotJson, first);
+                    int slot = table.Count;
+                    if (slotChanged || slot != s) needsRebuild = true;
+                    slots[firstIndex] = slot;
+
+                    for (int u = 1; u < users.Count; u++)
+                    {
+                        int otherIndex = users[u];
+                        if (SameLightValues(first, Model.Lights[otherIndex]))
+                            slots[otherIndex] = slot;
+                        else
+                            needsRebuild = true; // edited copy gets its own entry below
+                    }
+
+                    // Keep an unnamed light's typed name stable when its table slot moves.
+                    if (!slotChanged && ReadString(slotJson["name"]) == null &&
+                        !string.IsNullOrEmpty(first.Name) && slot != s)
+                    {
+                        slotJson["name"] = first.Name;
+                        needsRebuild = true;
+                    }
+                    table.Add(slotJson);
+                }
             }
-            buffer.Remove("uri");
-            buffer["byteLength"] = byteLength;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (slots[i] >= 0) continue;
+                var json = new JsonObject();
+                WriteLight(json, Model.Lights[i]);
+                slots[i] = table.Count;
+                table.Add(json);
+            }
+
+            // Each node names the table slot of the light it carries.
+            ctx.NodeLightSlots = new Dictionary<int, int>();
+            for (int i = 0; i < count; i++)
+            {
+                GltfLight light = Model.Lights[i];
+                if (light.NodeIndex >= 0) ctx.NodeLightSlots[light.NodeIndex] = slots[i];
+            }
+            // Unmanaged node light links (for example in a file without a light table)
+            // stay untouched until a light edit gives the document ownership.
+            ctx.RemoveNodeLightLinks = _lightsChanged || needsRebuild;
+
+            if (!needsRebuild) return;
+
+            if (table.Count == 0)
+            {
+                if (rootPunctual != null && rootPunctual.Remove("lights"))
+                {
+                    if (rootPunctual.Count == 0) rootExtensions.Remove("KHR_lights_punctual");
+                    if (rootExtensions.Count == 0) ctx.Root.Remove("extensions");
+                    ctx.JsonChanged = true;
+                }
+                return;
+            }
+
+            if (ctx.Root["extensions"] is not JsonObject extensions)
+            {
+                extensions = new JsonObject();
+                ctx.Root["extensions"] = extensions;
+            }
+            if (extensions["KHR_lights_punctual"] is not JsonObject punctual)
+            {
+                punctual = new JsonObject();
+                extensions["KHR_lights_punctual"] = punctual;
+            }
+            punctual["lights"] = table;
+            EnsureExtensionUsed(ctx, "KHR_lights_punctual");
+            ctx.JsonChanged = true;
         }
+
+        private static bool LightChanged(GltfLight light, JsonObject json, int sourceSlot)
+        {
+            string originalName = ReadString(json["name"]);
+            if (originalName == null)
+            {
+                // The loader gives an unnamed light a typed name.
+                if (light.Name != null && light.Name != $"Light_{sourceSlot}") return true;
+            }
+            else if (light.Name != originalName)
+            {
+                return true;
+            }
+
+            if (EffectiveLightType(json) != light.Type) return true;
+
+            float[] color = ReadFloats(json["color"]) ?? new[] { 1f, 1f, 1f };
+            if (color.Length < 3 || color[0] != light.Color.X || color[1] != light.Color.Y || color[2] != light.Color.Z)
+                return true;
+
+            if ((ReadFloat(json["intensity"]) ?? 1f) != light.Intensity) return true;
+            if ((ReadFloat(json["range"]) ?? 0f) != light.Range) return true;
+
+            float inner = 0f, outer = MathF.PI / 4f;
+            if (json["spot"] is JsonObject spot)
+            {
+                inner = ReadFloat(spot["innerConeAngle"]) ?? 0f;
+                outer = ReadFloat(spot["outerConeAngle"]) ?? MathF.PI / 4f;
+            }
+            if (light.InnerConeAngle != inner || light.OuterConeAngle != outer) return true;
+            return false;
+        }
+
+        private static GltfLightType EffectiveLightType(JsonObject json)
+        {
+            string type = ReadString(json["type"]) ?? "point";
+            if (string.Equals(type, "directional", StringComparison.OrdinalIgnoreCase)) return GltfLightType.Directional;
+            if (string.Equals(type, "spot", StringComparison.OrdinalIgnoreCase)) return GltfLightType.Spot;
+            return GltfLightType.Point;
+        }
+
+        private static void WriteLight(JsonObject json, GltfLight light)
+        {
+            if (light.Name == null) json.Remove("name");
+            else json["name"] = light.Name;
+
+            json["type"] = light.Type switch
+            {
+                GltfLightType.Directional => "directional",
+                GltfLightType.Spot => "spot",
+                _ => "point"
+            };
+            json["color"] = FloatArray(new[] { light.Color.X, light.Color.Y, light.Color.Z });
+            json["intensity"] = light.Intensity;
+
+            if (light.Type != GltfLightType.Directional && light.Range > 0f) json["range"] = light.Range;
+            else json.Remove("range");
+
+            if (light.Type == GltfLightType.Spot)
+            {
+                JsonObject spot = json["spot"] as JsonObject ?? new JsonObject();
+                if (light.InnerConeAngle > 0f) spot["innerConeAngle"] = light.InnerConeAngle;
+                else spot.Remove("innerConeAngle");
+                if (light.OuterConeAngle != MathF.PI / 4f) spot["outerConeAngle"] = light.OuterConeAngle;
+                else spot.Remove("outerConeAngle");
+                if (spot.Count > 0) json["spot"] = spot;
+                else json.Remove("spot");
+            }
+            else
+            {
+                json.Remove("spot");
+            }
+        }
+
+        private static bool SameLightValues(GltfLight a, GltfLight b) =>
+            a.Name == b.Name && a.Type == b.Type && a.Color == b.Color &&
+            a.Intensity == b.Intensity && a.Range == b.Range &&
+            a.InnerConeAngle == b.InnerConeAngle && a.OuterConeAngle == b.OuterConeAngle;
+
+        // ---- buffers and GLB container -----------------------------------------------------
 
         private static byte[] WriteGlb(JsonObject root, byte[] bin)
         {

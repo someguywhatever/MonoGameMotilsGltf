@@ -136,11 +136,15 @@ namespace MonoGame.Motils.Gltf.Core
         private readonly List<GltfDocumentMesh> _meshes = new List<GltfDocumentMesh>();
         private readonly Dictionary<int, byte[]> _imageBytes = new Dictionary<int, byte[]>();
         private readonly Dictionary<int, string> _imageMime = new Dictionary<int, string>();
+        private readonly HashSet<int> _loadedLightSources = new HashSet<int>();
+        private bool _lightsChanged;
         private int _nextId = 1;
 
-        // Original GLB bytes, kept so a save with no changes returns the file untouched.
+        // Original file bytes and buffer 0 bytes, kept so a save with no changes returns
+        // the file untouched. For a .gltf input the file bytes are the JSON text.
         private byte[] _originalBytes;
         private byte[] _originalBin;
+        private bool _originalIsGltf;
 
         public GltfModel Model { get; private set; }
 
@@ -169,11 +173,13 @@ namespace MonoGame.Motils.Gltf.Core
             if (extension == ".glb")
             {
                 ParseGlbChunks(fileBytes, out string jsonText, out byte[] binChunk);
-                return Build(model, ParseRoot(jsonText), fullPath, fileBytes, binChunk);
+                return Build(model, ParseRoot(jsonText), fullPath, fileBytes, binChunk, false);
             }
 
-            // .gltf input: no lossless GLB pass-through; save is GLB only.
-            return Build(model, ParseRoot(Encoding.UTF8.GetString(fileBytes)), fullPath, null, null);
+            // .gltf input: the JSON file is the source document and buffer 0 is the sidecar.
+            JsonObject gltfRoot = ParseRoot(Encoding.UTF8.GetString(fileBytes));
+            string gltfFolder = Path.GetDirectoryName(fullPath) ?? string.Empty;
+            return Build(model, gltfRoot, fullPath, fileBytes, LoadGltfBuffer0(gltfRoot, gltfFolder), true);
         }
 
         public static GltfDocument LoadGlb(byte[] fileData, string name = null, string basePath = null)
@@ -182,7 +188,7 @@ namespace MonoGame.Motils.Gltf.Core
 
             GltfModel model = new GltfLoader().LoadGlb(fileData, name, basePath);
             ParseGlbChunks(fileData, out string jsonText, out byte[] binChunk);
-            return Build(model, ParseRoot(jsonText), null, (byte[])fileData.Clone(), binChunk);
+            return Build(model, ParseRoot(jsonText), null, (byte[])fileData.Clone(), binChunk, false);
         }
 
         // Makes an independent document from this document's current GLB bytes. The copy
@@ -243,8 +249,19 @@ namespace MonoGame.Motils.Gltf.Core
             if (jsonText == null) throw new InvalidDataException("No JSON chunk found in GLB file");
         }
 
+        // Reads buffer 0 of a .gltf file as originally loaded. Relative URIs and data URIs
+        // use the same rules as the loader.
+        private static byte[] LoadGltfBuffer0(JsonObject root, string basePath)
+        {
+            if (root?["buffers"] is not JsonArray buffers || buffers.Count == 0) return null;
+            if (buffers[0] is not JsonObject buffer) return null;
+            string uri = ReadString(buffer["uri"]);
+            if (string.IsNullOrEmpty(uri)) return null;
+            return GltfLoader.LoadBufferUri(uri, basePath, "buffer 0");
+        }
+
         private static GltfDocument Build(GltfModel model, JsonObject rootJson, string sourcePath,
-            byte[] originalBytes, byte[] originalBin)
+            byte[] originalBytes, byte[] originalBin, bool originalIsGltf)
         {
             var document = new GltfDocument
             {
@@ -252,7 +269,8 @@ namespace MonoGame.Motils.Gltf.Core
                 RootJson = rootJson,
                 SourcePath = sourcePath,
                 _originalBytes = originalBytes,
-                _originalBin = originalBin
+                _originalBin = originalBin,
+                _originalIsGltf = originalIsGltf
             };
             var meshBySource = new Dictionary<int, GltfDocumentMesh>();
 
@@ -403,6 +421,11 @@ namespace MonoGame.Motils.Gltf.Core
             for (int i = 0; i < model.Skins.Count; i++)
                 model.Skins[i].SourceSkinIndex = i < sourceSkins ? i : -1;
 
+            // Remember which KHR_lights_punctual table entries the loader attached to nodes,
+            // so save can tell a removed light from a table entry no node uses.
+            foreach (GltfLight light in model.Lights)
+                if (light != null && light.SourceLightIndex >= 0) document._loadedLightSources.Add(light.SourceLightIndex);
+
             // Assign persistent editor identities before the document is used.
             document.LoadEditorIdentity();
 
@@ -513,6 +536,10 @@ namespace MonoGame.Motils.Gltf.Core
                 if (skin.SkeletonRootIndex == removedIndex)
                     throw new InvalidOperationException($"Node {nodeId} is the skeleton root of skin '{skin.Name}'. Clear the skeleton first.");
             }
+
+            foreach (GltfLight light in Model.Lights)
+                if (light != null && light.NodeIndex == removedIndex)
+                    throw new InvalidOperationException($"Node {nodeId} carries light '{light.Name}'. Remove the light first.");
 
             List<GltfDocumentNode> children = new List<GltfDocumentNode>(node.ChildList);
             GltfDocumentNode parent = node.Parent;
@@ -1049,6 +1076,34 @@ namespace MonoGame.Motils.Gltf.Core
                     issues.Add(Error($"Skin '{skin.Name}' skeleton root {skin.SkeletonRootIndex.Value} is outside 0..{_nodes.Count - 1}."));
             }
 
+            // Punctual lights: each light has one node, and a node carries at most one light.
+            var litNodes = new HashSet<int>();
+            for (int i = 0; i < Model.Lights.Count; i++)
+            {
+                GltfLight light = Model.Lights[i];
+                if (light == null)
+                {
+                    issues.Add(Error($"Light {i} is null."));
+                    continue;
+                }
+                if (light.NodeIndex < 0 || light.NodeIndex >= _nodes.Count)
+                    issues.Add(Error($"Light '{light.Name}' names node {light.NodeIndex}, model has {_nodes.Count} nodes."));
+                else if (!litNodes.Add(light.NodeIndex))
+                    issues.Add(Error($"Node {light.NodeIndex} carries more than one light."));
+
+                if (!float.IsFinite(light.Color.X) || !float.IsFinite(light.Color.Y) || !float.IsFinite(light.Color.Z) ||
+                    !float.IsFinite(light.Intensity) || !float.IsFinite(light.Range) ||
+                    !float.IsFinite(light.InnerConeAngle) || !float.IsFinite(light.OuterConeAngle))
+                    issues.Add(Error($"Light '{light.Name}' has a non-finite value."));
+                else if (light.Intensity < 0f || light.Range < 0f)
+                    issues.Add(Error($"Light '{light.Name}' has a negative intensity or range."));
+                else if (light.Type == GltfLightType.Spot &&
+                         (light.InnerConeAngle < 0f || light.OuterConeAngle > MathF.PI / 2f ||
+                          light.InnerConeAngle > light.OuterConeAngle))
+                    issues.Add(Error(
+                        $"Light '{light.Name}' spot cone inner {light.InnerConeAngle} / outer {light.OuterConeAngle} is outside the KHR_lights_punctual domain."));
+            }
+
             // Animation channel targets, including KHR_animation_pointer targets.
             foreach (GltfAnimation animation in Model.Animations)
             {
@@ -1282,6 +1337,9 @@ namespace MonoGame.Motils.Gltf.Core
                 if (skin.SkeletonRootIndex.HasValue && skin.SkeletonRootIndex.Value > removedIndex)
                     skin.SkeletonRootIndex--;
             }
+
+            foreach (GltfLight light in Model.Lights)
+                if (light != null && light.NodeIndex > removedIndex) light.NodeIndex--;
 
             foreach (GltfAnimation animation in Model.Animations)
             {

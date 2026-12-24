@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Text;
 using System.Text.Json.Nodes;
 using MonoGame.Motils.Gltf.Core;
 
@@ -13,11 +14,13 @@ namespace MonoGame.Motils.Gltf.Tests
     {
         private static string _root;
         private static string[] _models;
+        private static string _tempDir;
 
-        public static void RunAll(string root, string[] models)
+        public static void RunAll(string root, string[] models, string tempDir)
         {
             _root = root;
             _models = models;
+            _tempDir = tempDir;
 
             Console.WriteLine();
             Console.WriteLine("Phase 1 document tests:");
@@ -39,6 +42,10 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Document_RemoveMaterialAndTexture_RejectsUsedAndRenumbers", RemoveMaterialAndTextureRules);
             Harness.Run("Document_RemoveImage_RejectsUsedShiftsAndSaves", RemoveImageRulesAndSaveReload);
             Harness.Run("Document_SkinEditing_CreatesEditsAssignsAndSaves", SkinEditingCreatesEditsAssignsAndSaves);
+            Harness.Run("Document_LightEditing_CreatesEditsAssignsAndSaves", LightEditingCreatesEditsAssignsAndSaves);
+            Harness.Run("Document_SkinSave_UntouchedBindAccessors", SkinSaveUntouchedBindAccessors);
+            Harness.Run("Document_SkinAndLightIdentity_SurvivesSaveReloadAndRemoval", SkinAndLightIdentitySurvivesSaveReloadAndRemoval);
+            Harness.Run("Document_SkinAndLightDuplicateReorder_SavesReloads", SkinAndLightDuplicateReorderSavesReloads);
             Harness.Run("Document_Validation_DetectsBrokenLinks", ValidationDetectsBroken);
             Harness.Run("Document_RemoveNode_RemapsAnimationChannels", RemoveNodeRemapsAnimations);
 
@@ -46,6 +53,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Console.WriteLine("Phase 2 lossless save tests:");
 
             Harness.Run("DocumentSave_Unedited_IsByteIdentical", SaveUneditedIsByteIdentical);
+            Harness.Run("DocumentSave_Gltf_LosslessAndEdited_Reload", SaveGltfLosslessAndEdited);
             Harness.Run("DocumentSave_UnknownRootExtension_Survives", SaveUnknownRootExtension);
             Harness.Run("DocumentSave_NewDocument_SavesMinimalGlb", SaveNewDocument);
             Harness.Run("DocumentSave_NodeTransform_OnlyThatNodeChanges", SaveNodeTransformOnly);
@@ -926,6 +934,437 @@ namespace MonoGame.Motils.Gltf.Tests
             ReloadAndCheck(doc, saved, "skin edits");
         }
 
+        private static void LightEditingCreatesEditsAssignsAndSaves()
+        {
+            string showcase = "MonoGame.Motils.Gltf.ModelLab/Models/ShowcaseDemo03.glb";
+            GltfDocument doc = GltfDocument.Load(Path.Combine(_root, showcase));
+            int originalCount = doc.Model.Lights.Count;
+            Assert.True(originalCount >= 5, "fixture needs several lights");
+            Assert.Equal(GltfLightType.Directional, doc.Model.Lights[0].Type, "fixture light 0 is directional");
+            Assert.Equal(GltfLightType.Point, doc.Model.Lights[1].Type, "fixture light 1 is point");
+
+            GltfLight directional = doc.Model.Lights[0];
+            GltfLight point = doc.Model.Lights[2];
+            GltfLight spotSource = doc.Model.Lights[5];
+            string pointNodeName = doc.Nodes[point.NodeIndex].Name;
+
+            // Edit existing lights directly, like materials.
+            point.Name = "EditedPoint";
+            point.Color = new Vector3(0.25f, 0.5f, 0.75f);
+            point.Intensity = 2.5f;
+            point.Range = 9f;
+            directional.Intensity = 1.75f;
+
+            // Change a source light from point to spot.
+            spotSource.Type = GltfLightType.Spot;
+            spotSource.InnerConeAngle = 0.2f;
+            spotSource.OuterConeAngle = 0.65f;
+
+            // Create a new spot light on a new node.
+            GltfDocumentNode lampNode = doc.AddNode("LampNode");
+            int lamp = doc.AddLight("Lamp", GltfLightType.Spot, lampNode.Id,
+                color: new Vector3(1f, 0.4f, 0.2f), intensity: 3f, range: 4f,
+                innerConeAngle: 0.15f, outerConeAngle: 0.7f);
+            Assert.Equal(originalCount, lamp, "new light is appended");
+            GltfLight added = doc.Model.Lights[lamp];
+            Assert.Equal(lampNode.Node.Index, added.NodeIndex, "new light stores its node index");
+            Assert.True(added.SourceLightIndex < 0, "new light has no source JSON");
+
+            // Rejections.
+            bool threw = false;
+            try { doc.AddLight("Clash", GltfLightType.Point, doc.Nodes[point.NodeIndex].Id); } catch (InvalidOperationException) { threw = true; }
+            Assert.True(threw, "AddLight rejects a node that already carries a light");
+
+            GltfDocumentNode coneNode = doc.AddNode("ConeNode");
+            threw = false;
+            try { doc.AddLight("BadCone", GltfLightType.Spot, coneNode.Id, innerConeAngle: 0.9f, outerConeAngle: 0.5f); }
+            catch (ArgumentException) { threw = true; }
+            Assert.True(threw, "AddLight rejects an invalid spot cone");
+
+            threw = false;
+            try { doc.AddLight("BadNode", GltfLightType.Point, 999999); } catch (ArgumentException) { threw = true; }
+            Assert.True(threw, "AddLight rejects an unknown node");
+
+            threw = false;
+            try { doc.RemoveLight(999); } catch (ArgumentOutOfRangeException) { threw = true; }
+            Assert.True(threw, "RemoveLight rejects an unknown light index");
+
+            threw = false;
+            try { doc.SetLightNode(lamp, doc.Nodes[spotSource.NodeIndex].Id); } catch (InvalidOperationException) { threw = true; }
+            Assert.True(threw, "SetLightNode rejects a node that already carries a light");
+
+            threw = false;
+            try { doc.RemoveNode(lampNode.Id); } catch (InvalidOperationException) { threw = true; }
+            Assert.True(threw, "RemoveNode rejects a node that carries a light");
+
+            // Remove a middle light; later lights move down and keep their nodes.
+            int removedIndex = 1;
+            string removedName = doc.Model.Lights[removedIndex].Name;
+            doc.RemoveLight(removedIndex);
+            Assert.Equal(originalCount, doc.Model.Lights.Count, "light count after removal and add");
+            Assert.True(doc.Model.Lights.All(l => l.Name != removedName), "removed light is gone");
+            Assert.True(ReferenceEquals(point, doc.Model.Lights[1]), "later light moves down one slot");
+
+            // Node reorder: each light follows its node.
+            var nodeNameByLight = new Dictionary<GltfLight, string>();
+            foreach (GltfLight light in doc.Model.Lights)
+                nodeNameByLight[light] = doc.Nodes[light.NodeIndex].Name;
+            doc.ReorderNodes(doc.Nodes.Select(n => n.Id).Reverse().ToList());
+            foreach (GltfLight light in doc.Model.Lights)
+                Assert.Equal(nodeNameByLight[light], doc.Nodes[light.NodeIndex].Name,
+                    "light node link follows the node reorder: " + light.Name);
+
+            // A broken light node link is reported and blocks a save.
+            int savedLampNode = added.NodeIndex;
+            added.NodeIndex = 123456;
+            Assert.True(doc.Validate().Any(i => i.Severity == GltfIssueSeverity.Error),
+                "a broken light node link must be reported");
+            threw = false;
+            try { doc.ToGlbBytes(); } catch (GltfValidationException) { threw = true; }
+            Assert.True(threw, "save rejects a broken light node link");
+            added.NodeIndex = savedLampNode;
+
+            AssertValid(doc, "before light save");
+            byte[] saved = doc.ToGlbBytes();
+            GltfDocument reloaded = GltfDocument.LoadGlb(saved, "lights");
+            AssertValid(reloaded, "after light reload");
+            Assert.Equal(doc.Model.Lights.Count, reloaded.Model.Lights.Count, "reloaded light count");
+            Assert.True(reloaded.Model.Lights.All(l => l.Name != removedName), "removed light does not reload");
+
+            foreach (GltfLight sourceLight in doc.Model.Lights)
+            {
+                GltfLight target = reloaded.Model.Lights.FirstOrDefault(l => l.Name == sourceLight.Name);
+                Assert.NotNull(target, "light reloads by name: " + sourceLight.Name);
+                Assert.Equal(sourceLight.Type, target.Type, "light type reloads: " + sourceLight.Name);
+                Assert.Close(sourceLight.Color.X, target.Color.X, 1e-5f, "light color X reloads: " + sourceLight.Name);
+                Assert.Close(sourceLight.Color.Y, target.Color.Y, 1e-5f, "light color Y reloads: " + sourceLight.Name);
+                Assert.Close(sourceLight.Color.Z, target.Color.Z, 1e-5f, "light color Z reloads: " + sourceLight.Name);
+                Assert.Close(sourceLight.Intensity, target.Intensity, 1e-5f, "light intensity reloads: " + sourceLight.Name);
+                if (sourceLight.Type != GltfLightType.Directional)
+                    Assert.Close(sourceLight.Range, target.Range, 1e-5f, "light range reloads: " + sourceLight.Name);
+                if (sourceLight.Type == GltfLightType.Spot)
+                {
+                    Assert.Close(sourceLight.InnerConeAngle, target.InnerConeAngle, 1e-5f,
+                        "light inner cone reloads: " + sourceLight.Name);
+                    Assert.Close(sourceLight.OuterConeAngle, target.OuterConeAngle, 1e-5f,
+                        "light outer cone reloads: " + sourceLight.Name);
+                }
+                string expectedNodeName = doc.Nodes[sourceLight.NodeIndex].Name;
+                Assert.Equal(expectedNodeName, reloaded.Nodes[target.NodeIndex].Name,
+                    "light stays on its node: " + sourceLight.Name);
+            }
+
+            GltfLight reloadedPoint = reloaded.Model.Lights.First(l => l.Name == "EditedPoint");
+            Assert.Equal(GltfLightType.Point, reloadedPoint.Type, "edited light type reloads");
+            Assert.Equal(pointNodeName, reloaded.Nodes[reloadedPoint.NodeIndex].Name, "edited light keeps its node");
+            GltfLight reloadedLamp = reloaded.Model.Lights.First(l => l.Name == "Lamp");
+            Assert.Equal("LampNode", reloaded.Nodes[reloadedLamp.NodeIndex].Name, "new light keeps its node");
+            ReloadAndCheck(doc, saved, "light edits");
+        }
+
+        private static void SkinSaveUntouchedBindAccessors()
+        {
+            string rigPath = Path.Combine(_root, "MonoGame.Motils.Gltf.ModelLab/Models/RigSkinTest.glb");
+            byte[] original = File.ReadAllBytes(rigPath);
+            JsonObject originalRoot = GlbTestUtil.ParseRoot(original).AsObject();
+            int bindAccessor = originalRoot["skins"].AsArray()[0]["inverseBindMatrices"].GetValue<int>();
+            int accessorCount = originalRoot["accessors"].AsArray().Count;
+            int bufferViewCount = originalRoot["bufferViews"].AsArray().Count;
+
+            GltfDocument loaded = GltfDocument.Load(rigPath);
+            GltfSkin loadedSkin = loaded.Model.Skins[0];
+            Matrix4x4[] bindMatrices = loadedSkin.InverseBindMatrices.ToArray();
+            int[] originalJoints = loadedSkin.JointIndices.ToArray();
+
+            // 1. Node reorder: joints and skeleton follow the nodes, bind accessor stays.
+            GltfDocument reordered = GltfDocument.Load(rigPath);
+            GltfSkin reorderedSkin = reordered.Model.Skins[0];
+            string[] reorderedJointNames = reorderedSkin.JointIndices.Select(i => reordered.Nodes[i].Name).ToArray();
+            string reorderedSkeletonName = reorderedSkin.SkeletonRootIndex.HasValue
+                ? reordered.Nodes[reorderedSkin.SkeletonRootIndex.Value].Name : null;
+            reordered.ReorderNodes(reordered.Nodes.Select(n => n.Id).Reverse().ToList());
+            Assert.True(!reorderedSkin.JointIndices.SequenceEqual(originalJoints),
+                "node reorder changes the stored skin joint indices");
+            Assert.True(reorderedSkin.JointIndices.Select(i => reordered.Nodes[i].Name).SequenceEqual(reorderedJointNames),
+                "node reorder keeps skin joints on the same nodes");
+            if (reorderedSkeletonName != null)
+                Assert.Equal(reorderedSkeletonName, reordered.Nodes[reorderedSkin.SkeletonRootIndex.Value].Name,
+                    "node reorder keeps the skeleton root on the same node");
+            AssertUntouchedSkinSave(reordered, original, bindAccessor, accessorCount, bufferViewCount,
+                reorderedJointNames, reorderedSkeletonName, bindMatrices, "reordered nodes");
+
+            // 2. Non-joint node removed: later node indices shift, bind accessor stays.
+            GltfDocument nodeRemoved = GltfDocument.Load(rigPath);
+            GltfSkin nodeRemovedSkin = nodeRemoved.Model.Skins[0];
+            string[] nodeRemovedJointNames = nodeRemovedSkin.JointIndices.Select(i => nodeRemoved.Nodes[i].Name).ToArray();
+            string nodeRemovedSkeletonName = nodeRemovedSkin.SkeletonRootIndex.HasValue
+                ? nodeRemoved.Nodes[nodeRemovedSkin.SkeletonRootIndex.Value].Name : null;
+            GltfDocumentNode rigRoot = nodeRemoved.Nodes.First(n => n.Name == "RigRoot");
+            Assert.True(!nodeRemovedSkin.JointIndices.Contains(rigRoot.Node.Index), "RigRoot is not a skin joint");
+            Assert.True(nodeRemovedSkin.SkeletonRootIndex != rigRoot.Node.Index, "RigRoot is not the skeleton root");
+            nodeRemoved.RemoveNode(rigRoot.Id);
+            Assert.True(!nodeRemovedSkin.JointIndices.SequenceEqual(originalJoints),
+                "non-joint node removal shifts the skin joint indices");
+            Assert.True(nodeRemovedSkin.JointIndices.Select(i => nodeRemoved.Nodes[i].Name).SequenceEqual(nodeRemovedJointNames),
+                "non-joint node removal keeps skin joints on the same nodes");
+            if (nodeRemovedSkeletonName != null)
+                Assert.Equal(nodeRemovedSkeletonName, nodeRemoved.Nodes[nodeRemovedSkin.SkeletonRootIndex.Value].Name,
+                    "non-joint node removal keeps the skeleton root on the same node");
+            AssertUntouchedSkinSave(nodeRemoved, original, bindAccessor, accessorCount, bufferViewCount,
+                nodeRemovedJointNames, nodeRemovedSkeletonName, bindMatrices, "removed non-joint node");
+
+            // 3. Source skin removed: the remaining source skin moves down and keeps its accessor.
+            GlbParts parts = GlbTestUtil.ReadParts(original);
+            JsonObject twoSkinsRoot = GlbTestUtil.ParseRoot(original).AsObject();
+            JsonArray sourceSkins = twoSkinsRoot["skins"].AsArray();
+            sourceSkins.Add(sourceSkins[0].DeepClone());
+            byte[] twoSkins = GlbTestUtil.Build(twoSkinsRoot, parts.BinChunk);
+
+            GltfDocument skinRemoved = GltfDocument.LoadGlb(twoSkins, "two-skins");
+            Assert.Equal(2, skinRemoved.Model.Skins.Count, "probe has two source skins");
+            GltfDocumentNode rigMesh = skinRemoved.Nodes.First(n => n.Name == "RigMesh");
+            skinRemoved.AssignSkin(rigMesh.Id, 1);
+            GltfSkin keptSkin = skinRemoved.Model.Skins[1];
+            string[] keptJointNames = keptSkin.JointIndices.Select(i => skinRemoved.Nodes[i].Name).ToArray();
+            string keptSkeletonName = keptSkin.SkeletonRootIndex.HasValue
+                ? skinRemoved.Nodes[keptSkin.SkeletonRootIndex.Value].Name : null;
+            skinRemoved.RemoveSkin(0);
+            Assert.Equal(1, skinRemoved.Model.Skins.Count, "source skin removed");
+            Assert.True(ReferenceEquals(keptSkin, skinRemoved.Model.Skins[0]), "remaining source skin moves down one slot");
+            Assert.Equal("RigSkin", keptSkin.Name, "remaining source skin keeps its name");
+            Assert.Equal(0, rigMesh.Node.SkinIndex ?? -1, "node skin link moves down with the skin");
+            AssertUntouchedSkinSave(skinRemoved, original, bindAccessor, accessorCount, bufferViewCount,
+                keptJointNames, keptSkeletonName, bindMatrices, "removed source skin");
+        }
+
+        private static void AssertUntouchedSkinSave(GltfDocument doc, byte[] original, int bindAccessor,
+            int accessorCount, int bufferViewCount, string[] jointNames, string skeletonName,
+            Matrix4x4[] bindMatrices, string label)
+        {
+            AssertValid(doc, label + " before save");
+            byte[] saved = doc.ToGlbBytes();
+            JsonObject savedRoot = GlbTestUtil.ParseRoot(saved).AsObject();
+            JsonArray skins = savedRoot["skins"].AsArray();
+            Assert.Equal(1, skins.Count, label + ": skin count in saved JSON");
+            Assert.Equal(bindAccessor, skins[0]["inverseBindMatrices"].GetValue<int>(),
+                label + ": untouched bind accessor index stays");
+            Assert.Equal(accessorCount, savedRoot["accessors"].AsArray().Count,
+                label + ": no new accessor is written");
+            Assert.Equal(bufferViewCount, savedRoot["bufferViews"].AsArray().Count,
+                label + ": no new bufferView is written");
+            Assert.True(GlbTestUtil.ReadParts(saved).BinChunk.SequenceEqual(GlbTestUtil.ReadParts(original).BinChunk),
+                label + ": BIN chunk stays untouched");
+
+            GltfDocument reloaded = GltfDocument.LoadGlb(saved, label);
+            AssertValid(reloaded, label + " after reload");
+            Assert.Equal(1, reloaded.Model.Skins.Count, label + ": reloaded skin count");
+            GltfSkin reloadedSkin = reloaded.Model.Skins[0];
+            Assert.True(reloadedSkin.JointIndices.Select(i => reloaded.Nodes[i].Name).SequenceEqual(jointNames),
+                label + ": reloaded joints point at the same nodes");
+            if (skeletonName != null)
+            {
+                Assert.True(reloadedSkin.SkeletonRootIndex.HasValue, label + ": reloaded skeleton root exists");
+                Assert.Equal(skeletonName, reloaded.Nodes[reloadedSkin.SkeletonRootIndex.Value].Name,
+                    label + ": reloaded skeleton root stays the same node");
+            }
+            Assert.Equal(bindMatrices.Length, reloadedSkin.InverseBindMatrices.Count, label + ": bind matrix count");
+            for (int i = 0; i < bindMatrices.Length; i++)
+                Assert.True(MatricesNear(bindMatrices[i], reloadedSkin.InverseBindMatrices[i], 1e-5f),
+                    label + $": bind matrix {i} keeps its value");
+            Assert.True(reloaded.ToGlbBytes().SequenceEqual(saved), label + ": reloaded file resaves byte-identical");
+            ReloadAndCheck(doc, saved, label);
+        }
+
+        private static void SkinAndLightIdentitySurvivesSaveReloadAndRemoval()
+        {
+            // Lights: loaded identities, edit, add, remove.
+            string showcase = "MonoGame.Motils.Gltf.ModelLab/Models/ShowcaseDemo03.glb";
+            GltfDocument lights = GltfDocument.Load(Path.Combine(_root, showcase));
+            Assert.True(lights.Model.Lights.Count > 1, "fixture needs at least two lights");
+            List<int> lightIdsBefore = lights.Model.Lights.Select(l => l.EditId).ToList();
+            Assert.True(lightIdsBefore.All(id => id > 0), "every loaded light starts with a positive EditId");
+            Assert.Equal(lightIdsBefore.Count, lightIdsBefore.Distinct().Count(), "light EditIds are unique");
+
+            lights.Model.Lights[0].Intensity += 0.25f;
+            byte[] lightSaved = lights.ToGlbBytes();
+            GltfDocument lightReloaded = GltfDocument.LoadGlb(lightSaved, "light-identity");
+            Assert.True(lightReloaded.Model.Lights.Select(l => l.EditId).SequenceEqual(lightIdsBefore),
+                "light EditIds survive save and reload");
+            Assert.True(lightReloaded.ToGlbBytes().SequenceEqual(lightSaved),
+                "light identity document resaves byte-identical");
+
+            GltfDocumentNode lampNode = lightReloaded.AddNode("IdentityLampNode");
+            int addedLight = lightReloaded.AddLight("IdentityLamp", GltfLightType.Point, lampNode.Id);
+            int addedLightId = lightReloaded.Model.Lights[addedLight].EditId;
+            Assert.True(addedLightId > 0 && !lightIdsBefore.Contains(addedLightId), "a new light gets a new EditId");
+            GltfDocument lightAddedReloaded = GltfDocument.LoadGlb(lightReloaded.ToGlbBytes(), "light-added");
+            Assert.True(lightAddedReloaded.Model.Lights.Select(l => l.EditId).SequenceEqual(
+                lightReloaded.Model.Lights.Select(l => l.EditId)), "added light EditId survives save and reload");
+
+            int removedLightId = lightAddedReloaded.Model.Lights[1].EditId;
+            HashSet<int> keptLightIds = lightAddedReloaded.Model.Lights
+                .Where((l, index) => index != 1).Select(l => l.EditId).ToHashSet();
+            lightAddedReloaded.RemoveLight(1);
+            GltfDocument lightRemovedReloaded = GltfDocument.LoadGlb(lightAddedReloaded.ToGlbBytes(), "light-removed");
+            Assert.True(lightRemovedReloaded.Model.Lights.All(l => l.EditId != removedLightId),
+                "removed light EditId is absent after save and reload");
+            Assert.True(keptLightIds.SetEquals(lightRemovedReloaded.Model.Lights.Select(l => l.EditId)),
+                "remaining light EditIds survive removal, save and reload");
+            GltfDocumentNode secondLampNode = lightRemovedReloaded.AddNode("SecondLampNode");
+            int secondLight = lightRemovedReloaded.AddLight("SecondLamp", GltfLightType.Point, secondLampNode.Id);
+            Assert.True(lightRemovedReloaded.Model.Lights[secondLight].EditId != removedLightId,
+                "a removed light EditId is never reused");
+
+            // Skins: loaded identity, edit, add, remove.
+            string rigPath = Path.Combine(_root, "MonoGame.Motils.Gltf.ModelLab/Models/RigSkinTest.glb");
+            GltfDocument skins = GltfDocument.Load(rigPath);
+            GltfSkin firstSkin = skins.Model.Skins[0];
+            Assert.True(firstSkin.EditId > 0, "loaded skin starts with a positive EditId");
+            firstSkin.Name = "IdentityRigSkin";
+            byte[] skinSaved = skins.ToGlbBytes();
+            GltfDocument skinReloaded = GltfDocument.LoadGlb(skinSaved, "skin-identity");
+            Assert.Equal("IdentityRigSkin", skinReloaded.Model.Skins[0].Name, "edited skin name reloads");
+            Assert.Equal(firstSkin.EditId, skinReloaded.Model.Skins[0].EditId, "skin EditId survives save and reload");
+            Assert.True(skinReloaded.ToGlbBytes().SequenceEqual(skinSaved), "skin identity document resaves byte-identical");
+
+            GltfDocumentNode reloadedJoint = skinReloaded.Nodes.First(n => n.Name == "JointRoot");
+            int secondSkin = skinReloaded.AddSkin("IdentitySkin", new[] { reloadedJoint.Id });
+            int addedSkinId = skinReloaded.Model.Skins[secondSkin].EditId;
+            Assert.True(addedSkinId > 0 && addedSkinId != firstSkin.EditId, "a new skin gets a new EditId");
+            GltfDocument skinAddedReloaded = GltfDocument.LoadGlb(skinReloaded.ToGlbBytes(), "skin-added");
+            Assert.True(skinAddedReloaded.Model.Skins.Select(s => s.EditId).SequenceEqual(
+                skinReloaded.Model.Skins.Select(s => s.EditId)), "added skin EditId survives save and reload");
+
+            int keptSkinId = skinAddedReloaded.Model.Skins[0].EditId;
+            int removedSkinId = skinAddedReloaded.Model.Skins[1].EditId;
+            skinAddedReloaded.RemoveSkin(1);
+            GltfDocument skinRemovedReloaded = GltfDocument.LoadGlb(skinAddedReloaded.ToGlbBytes(), "skin-removed");
+            Assert.Equal(1, skinRemovedReloaded.Model.Skins.Count, "second skin removed");
+            Assert.Equal(keptSkinId, skinRemovedReloaded.Model.Skins[0].EditId, "remaining skin EditId survives removal");
+            Assert.True(skinRemovedReloaded.Model.Skins.All(s => s.EditId != removedSkinId),
+                "removed skin EditId is absent after save and reload");
+            GltfDocumentNode afterRemoveJoint = skinRemovedReloaded.Nodes.First(n => n.Name == "JointRoot");
+            int reusedSkin = skinRemovedReloaded.AddSkin("AfterRemoveSkin", new[] { afterRemoveJoint.Id });
+            Assert.True(skinRemovedReloaded.Model.Skins[reusedSkin].EditId != removedSkinId,
+                "a removed skin EditId is never reused");
+        }
+
+        private static void SkinAndLightDuplicateReorderSavesReloads()
+        {
+            // Lights: duplicate onto a new node, reject an occupied node, reorder, save and reload.
+            string showcase = "MonoGame.Motils.Gltf.ModelLab/Models/ShowcaseDemo03.glb";
+            GltfDocument lights = GltfDocument.Load(Path.Combine(_root, showcase));
+            int lightCount = lights.Model.Lights.Count;
+            Assert.True(lightCount > 2, "fixture needs several lights");
+            GltfLight sourceLight = lights.Model.Lights[0];
+            var expectedLinks = new List<(string NodeName, string LightName)>();
+            foreach (GltfLight light in lights.Model.Lights)
+            {
+                GltfDocumentNode owner = lights.Nodes.First(n => n.Node.Index == light.NodeIndex);
+                expectedLinks.Add((owner.Node.Name, light.Name));
+            }
+
+            List<int> lightEditIdsBefore = lights.Model.Lights.Select(l => l.EditId).ToList();
+            var lightEditIdByName = lights.Model.Lights.ToDictionary(l => l.Name, l => l.EditId);
+            GltfDocumentNode copyNode = lights.AddNode("CopiedLightNode");
+            int copyIndex = lights.DuplicateLight(0, copyNode.Id, "CopiedSun");
+            Assert.Equal(lightCount, copyIndex, "duplicated light is appended");
+            GltfLight copied = lights.Model.Lights[copyIndex];
+            Assert.True(copied.Name == "CopiedSun", "duplicate uses the requested name");
+            Assert.True(copied.Type == sourceLight.Type && copied.Color == sourceLight.Color &&
+                copied.Intensity == sourceLight.Intensity && copied.Range == sourceLight.Range &&
+                copied.InnerConeAngle == sourceLight.InnerConeAngle && copied.OuterConeAngle == sourceLight.OuterConeAngle,
+                "duplicate copies every light value");
+            Assert.Equal(copyNode.Node.Index, copied.NodeIndex, "duplicate is linked to its target node");
+            Assert.True(sourceLight.NodeIndex != copied.NodeIndex, "source light stays on its own node");
+            Assert.True(copied.EditId > 0 && !lightEditIdsBefore.Contains(copied.EditId),
+                "duplicate gets a new light and EditId");
+            expectedLinks.Add((copyNode.Node.Name, copied.Name));
+
+            bool threwOccupied = false;
+            try { lights.DuplicateLight(0, copyNode.Id); } catch (InvalidOperationException) { threwOccupied = true; }
+            Assert.True(threwOccupied, "DuplicateLight rejects a node that already carries a light");
+            bool threwUnknown = false;
+            try { lights.DuplicateLight(0, 987654); } catch (ArgumentException) { threwUnknown = true; }
+            Assert.True(threwUnknown, "DuplicateLight rejects an unknown node id");
+
+            // Light list order follows node order on reload. Reorder nodes and check that
+            // node links and light identities stay with the right light.
+            lightEditIdByName[copied.Name] = copied.EditId;
+            lights.ReorderNodes(lights.Nodes.Select(n => n.Id).Reverse().ToList());
+            AssertValid(lights, "after ReorderNodes with lights");
+            foreach ((string nodeName, string lightName) in expectedLinks)
+            {
+                GltfLight light = lights.Model.Lights.First(l => l.Name == lightName);
+                GltfDocumentNode owner = lights.Nodes.First(n => n.Node.Name == nodeName);
+                Assert.Equal(owner.Node.Index, light.NodeIndex, $"light '{lightName}' stays linked to node '{nodeName}' after node reorder");
+            }
+
+            byte[] lightSaved = lights.ToGlbBytes();
+            GltfDocument lightReloaded = GltfDocument.LoadGlb(lightSaved, "light-reorder");
+            AssertValid(lightReloaded, "reloaded light reorder");
+            Assert.Equal(expectedLinks.Count, lightReloaded.Model.Lights.Count, "all lights reload");
+            foreach ((string nodeName, string lightName) in expectedLinks)
+            {
+                GltfLight light = lightReloaded.Model.Lights.First(l => l.Name == lightName);
+                GltfDocumentNode owner = lightReloaded.Nodes.First(n => n.Node.Name == nodeName);
+                Assert.Equal(owner.Node.Index, light.NodeIndex, $"reloaded light '{lightName}' keeps node '{nodeName}'");
+                Assert.Equal(lightEditIdByName[lightName], light.EditId, $"reloaded light '{lightName}' keeps its EditId");
+            }
+            ReloadAndCheck(lights, lightSaved, "light duplicate and node reorder");
+
+            // Skins: duplicate, reorder with node remap, save and reload.
+            string rigPath = Path.Combine(_root, "MonoGame.Motils.Gltf.ModelLab/Models/RigSkinTest.glb");
+            GltfDocument skins = GltfDocument.Load(rigPath);
+            Assert.Equal(1, skins.Model.Skins.Count, "fixture needs one skin");
+            GltfSkin originalSkin = skins.Model.Skins[0];
+            GltfDocumentNode rigMesh = skins.Nodes.First(n => n.Node.SkinIndex.HasValue);
+            Assert.Equal(0, rigMesh.Node.SkinIndex.Value, "fixture mesh uses skin 0");
+            List<int> originalJoints = new List<int>(originalSkin.JointIndices);
+            List<Matrix4x4> originalMatrices = new List<Matrix4x4>(originalSkin.InverseBindMatrices);
+
+            int copySkin = skins.DuplicateSkin(0, "RigSkinCopy");
+            Assert.Equal(1, copySkin, "duplicated skin is appended");
+            GltfSkin copiedSkin = skins.Model.Skins[copySkin];
+            Assert.True(copiedSkin.Name == "RigSkinCopy", "duplicate skin uses the requested name");
+            Assert.True(copiedSkin.JointIndices.SequenceEqual(originalJoints), "duplicate copies joints");
+            Assert.True(copiedSkin.SkeletonRootIndex == originalSkin.SkeletonRootIndex, "duplicate copies skeleton");
+            Assert.True(copiedSkin.InverseBindMatrices.Count == originalMatrices.Count, "duplicate copies bind matrices");
+            for (int i = 0; i < originalMatrices.Count; i++)
+                Assert.True(MatricesNear(originalMatrices[i], copiedSkin.InverseBindMatrices[i], 1e-6f),
+                    "duplicate bind matrix values match");
+            Assert.True(copiedSkin.EditId > 0 && copiedSkin.EditId != originalSkin.EditId, "duplicate skin gets a new EditId");
+            copiedSkin.InverseBindMatrices[0] = Matrix4x4.Identity;
+            Assert.True(MatricesNear(originalMatrices[0], originalSkin.InverseBindMatrices[0], 1e-6f),
+                "duplicate skin bind matrices are independent");
+
+            skins.ReorderSkins(new[] { 1, 0 });
+            AssertValid(skins, "after ReorderSkins");
+            Assert.True(skins.Model.Skins[0].Name == "RigSkinCopy" && skins.Model.Skins[1].Name == originalSkin.Name,
+                "skin order changes");
+            Assert.Equal(1, rigMesh.Node.SkinIndex.Value, "node skin index follows its skin after reorder");
+            Assert.True(skins.Model.Skins[1].EditId == originalSkin.EditId, "skin EditIds stay with their skins");
+            List<int> skinEditIdsAfterReorder = skins.Model.Skins.Select(s => s.EditId).ToList();
+
+            bool threwSkinOrder = false;
+            try { skins.ReorderSkins(new[] { 0 }); } catch (ArgumentException) { threwSkinOrder = true; }
+            Assert.True(threwSkinOrder, "ReorderSkins rejects a short order");
+
+            byte[] skinSaved = skins.ToGlbBytes();
+            GltfDocument skinReloaded = GltfDocument.LoadGlb(skinSaved, "skin-reorder");
+            AssertValid(skinReloaded, "reloaded skin reorder");
+            Assert.Equal(2, skinReloaded.Model.Skins.Count, "both skins reload");
+            Assert.True(skinReloaded.Model.Skins[0].Name == "RigSkinCopy" &&
+                skinReloaded.Model.Skins[1].Name == originalSkin.Name, "reordered skins reload in order");
+            GltfDocumentNode reloadedRigMesh = skinReloaded.Nodes.First(n => n.Node.Name == rigMesh.Node.Name);
+            Assert.Equal(1, reloadedRigMesh.Node.SkinIndex.Value, "reloaded mesh keeps its reordered skin");
+            Assert.True(skinReloaded.Model.Skins.Select(s => s.EditId).SequenceEqual(skinEditIdsAfterReorder),
+                "reordered skin EditIds survive save and reload");
+            Assert.True(skinReloaded.Model.Skins[1].JointIndices.SequenceEqual(originalJoints),
+                "original skin joints survive reorder and reload");
+            ReloadAndCheck(skins, skinSaved, "skin duplicate and reorder");
+        }
+
         private static void SaveMaterialTextureReferences()
         {
             string rel = _models.FirstOrDefault(m => m.EndsWith("RigSkinTest.glb", StringComparison.Ordinal)) ?? Showcase;
@@ -1152,6 +1591,99 @@ namespace MonoGame.Motils.Gltf.Tests
                 byte[] saved = doc.ToGlbBytes();
                 Assert.True(saved.SequenceEqual(original), $"{rel}: an unedited save changed the file");
             }
+        }
+
+        private static string Temp(string name)
+        {
+            Directory.CreateDirectory(_tempDir);
+            return Path.Combine(_tempDir, name);
+        }
+
+        private static void SaveGltfLosslessAndEdited()
+        {
+            // Split one GLB into a .gltf file with a relative sidecar buffer.
+            byte[] glb = File.ReadAllBytes(PathOf(Showcase));
+            GlbParts parts = GlbTestUtil.ReadParts(glb);
+            JsonObject root = JsonNode.Parse(Encoding.UTF8.GetString(parts.JsonText)).AsObject();
+            const string binName = "gltf-save-fixture.bin";
+            root["buffers"] = new JsonArray(new JsonObject
+            {
+                ["uri"] = binName,
+                ["byteLength"] = parts.BinChunk.Length
+            });
+            string sourceFolder = Temp("gltf-save-source");
+            Directory.CreateDirectory(sourceFolder);
+            string sourcePath = Path.Combine(sourceFolder, "fixture.gltf");
+            string sourceBinPath = Path.Combine(sourceFolder, binName);
+            File.WriteAllBytes(sourcePath, Encoding.UTF8.GetBytes(root.ToJsonString()));
+            File.WriteAllBytes(sourceBinPath, parts.BinChunk);
+            byte[] originalJson = File.ReadAllBytes(sourcePath);
+            byte[] originalBin = File.ReadAllBytes(sourceBinPath);
+
+            GltfDocument doc = GltfDocument.Load(sourcePath);
+            AssertValid(doc, "loaded .gltf fixture");
+            Assert.Equal(new GltfLoader().Load(sourcePath).Meshes.Count, doc.Model.Meshes.Count,
+                "loader and document mesh count match for .gltf");
+
+            // An unedited save keeps the original .gltf bytes and leaves the buffer file as it is.
+            doc.SaveGltf(sourcePath);
+            Assert.True(File.ReadAllBytes(sourcePath).SequenceEqual(originalJson),
+                "unedited .gltf save returned different JSON bytes");
+            Assert.True(File.ReadAllBytes(sourceBinPath).SequenceEqual(originalBin),
+                "unedited .gltf save changed the buffer file");
+            Assert.Equal(0, Directory.GetFiles(sourceFolder, "*.tmp").Length, "no temporary file must be left behind");
+
+            // Edit geometry so new data appends to the sidecar buffer, and a material so the JSON changes.
+            GltfDocumentMesh mesh = doc.Nodes.Select(n => n.Mesh)
+                .First(m => m != null && m.Primitives.Any(p => !p.HasMorphTargets));
+            GltfDocumentPrimitive primitive = mesh.Primitives.First(p => !p.HasMorphTargets);
+            GltfVertex[] vertices = primitive.Vertices.ToArray();
+            Vector3 before = vertices[0].Position;
+            Vector3 moved = before + new Vector3(0.5f, 0f, 0f);
+            vertices[0].Position = moved;
+            doc.SetPrimitiveGeometry(primitive.Id, vertices, (int[])primitive.Indices.Clone(), primitive.MorphTargets);
+            GltfMaterial material = doc.Materials[0];
+            material.BaseColorFactor = new Vector4(0.25f, 0.5f, 0.75f, 1f);
+
+            string editedFolder = Temp("gltf-save-edited");
+            string editedPath = Path.Combine(editedFolder, "edited.gltf");
+            doc.SaveGltf(editedPath);
+
+            string editedBinPath = Path.Combine(editedFolder, binName);
+            Assert.True(File.Exists(editedBinPath), "edited .gltf save wrote its sidecar buffer");
+            byte[] editedJsonBytes = File.ReadAllBytes(editedPath);
+            byte[] editedBin = File.ReadAllBytes(editedBinPath);
+            JsonObject savedRoot = JsonNode.Parse(Encoding.UTF8.GetString(editedJsonBytes)).AsObject();
+            Assert.Equal(binName, savedRoot["buffers"][0]["uri"].GetValue<string>(),
+                "saved .gltf keeps the relative buffer URI");
+            Assert.Equal(editedBin.Length, savedRoot["buffers"][0]["byteLength"].GetValue<int>(),
+                "saved .gltf buffer byteLength matches the buffer file");
+            Assert.True(editedBin.Length > originalBin.Length, "edited .gltf geometry data must append to the buffer");
+            Assert.True(editedBin.Take(originalBin.Length).SequenceEqual(originalBin),
+                "edited .gltf buffer original prefix changed");
+            Assert.True(!editedJsonBytes.SequenceEqual(originalJson), "edited .gltf JSON must change");
+
+            GltfDocument reloaded = GltfDocument.Load(editedPath);
+            AssertValid(reloaded, "reloaded .gltf");
+            GltfMesh entry = reloaded.Model.Meshes.First(m => m.SourceMeshIndex == mesh.SourceMeshIndex &&
+                                                            m.SourcePrimitiveIndex == primitive.SourcePrimitiveIndex);
+            Assert.Close(moved.X, entry.Vertices[0].Position.X, 1e-5f, "reloaded .gltf vertex X");
+            Assert.Close(moved.Y, entry.Vertices[0].Position.Y, 1e-5f, "reloaded .gltf vertex Y");
+            Assert.Close(moved.Z, entry.Vertices[0].Position.Z, 1e-5f, "reloaded .gltf vertex Z");
+            GltfMaterial backMaterial = reloaded.Materials.First(m => m.MaterialIndex == material.MaterialIndex);
+            Assert.Close(0.25f, backMaterial.BaseColorFactor.X, 1e-5f, "reloaded .gltf material R");
+            Assert.Close(0.75f, backMaterial.BaseColorFactor.Z, 1e-5f, "reloaded .gltf material B");
+            Assert.True(reloaded.Nodes.Select(n => n.EditId).SequenceEqual(doc.Nodes.Select(n => n.EditId)),
+                "node EditIds survive .gltf save and reload");
+            Assert.Equal(doc.Model.Meshes.Count, reloaded.Model.Meshes.Count, "runtime mesh count after .gltf reload");
+
+            // Resaving the reloaded document is byte-stable in both files.
+            string resavePath = Temp("gltf-save-resave/edited.gltf");
+            reloaded.SaveGltf(resavePath);
+            string resaveFolder = Path.GetDirectoryName(resavePath);
+            Assert.True(File.ReadAllBytes(resavePath).SequenceEqual(editedJsonBytes), "resaved .gltf JSON changed bytes");
+            Assert.True(File.ReadAllBytes(Path.Combine(resaveFolder, binName)).SequenceEqual(editedBin),
+                "resaved .gltf buffer changed bytes");
         }
 
         private static void SaveUnknownRootExtension()

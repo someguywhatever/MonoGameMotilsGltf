@@ -23,6 +23,7 @@ namespace MonoGame.Motils.Gltf.Core
             int index = Model.Skins.Count;
             Model.Skins.Add(new GltfSkin
             {
+                EditId = NewEditId(),
                 Name = string.IsNullOrEmpty(name) ? $"Skin_{index}" : name,
                 JointIndices = joints,
                 InverseBindMatrices = matrices,
@@ -69,6 +70,7 @@ namespace MonoGame.Motils.Gltf.Core
             List<Matrix> matrices = ResolveBindMatrices(joints, inverseBindMatrices);
             skin.InverseBindMatrices = matrices;
             skin.InverseBindMatricesDirty = true;
+            SyncFromDocument();
         }
 
         // Sets or clears (null) the skin's skeleton root node.
@@ -78,6 +80,7 @@ namespace MonoGame.Motils.Gltf.Core
             skin.SkeletonRootIndex = skeletonNodeId.HasValue
                 ? FindNodeOrThrow(skeletonNodeId.Value, nameof(skeletonNodeId)).Node.Index
                 : (int?)null;
+            SyncFromDocument();
         }
 
         // Assigns a skin to a node, or clears it with -1.
@@ -106,7 +109,7 @@ namespace MonoGame.Motils.Gltf.Core
             {
                 foreach (GltfAnimationChannel channel in animation.Channels)
                 {
-                    if (channel.Pointer != null && TryGetSkinPointerIndex(channel.Pointer, out int pointerSkin) &&
+                    if (channel.Pointer != null && TryParsePointerIndex(channel.Pointer, "/skins/", out int pointerSkin) &&
                         pointerSkin >= skinIndex)
                     {
                         throw new InvalidOperationException(
@@ -118,11 +121,55 @@ namespace MonoGame.Motils.Gltf.Core
             }
 
             Model.Skins.RemoveAt(skinIndex);
+            _identityChanged = true;
             foreach (GltfDocumentNode node in _nodes)
                 if (node.Node.SkinIndex.HasValue && node.Node.SkinIndex.Value > skinIndex)
                     node.Node.SkinIndex--;
 
             RecomputeJointFlags();
+            SyncFromDocument();
+        }
+
+        // Makes an independent copy of a skin, including its joints, skeleton and bind
+        // matrices. The copy is not assigned to any node. Returns the new skin index.
+        public int DuplicateSkin(int skinIndex, string name = null)
+        {
+            GltfSkin source = FindSkinOrThrow(skinIndex);
+            int index = Model.Skins.Count;
+            Model.Skins.Add(new GltfSkin
+            {
+                EditId = NewEditId(),
+                Name = name ?? source.Name,
+                JointIndices = source.JointIndices != null ? new List<int>(source.JointIndices) : new List<int>(),
+                InverseBindMatrices = source.InverseBindMatrices != null
+                    ? new List<Matrix>(source.InverseBindMatrices) : new List<Matrix>(),
+                SkeletonRootIndex = source.SkeletonRootIndex,
+                SourceSkinIndex = -1,
+                InverseBindMatricesDirty = true
+            });
+            RecomputeJointFlags();
+            SyncFromDocument();
+            return index;
+        }
+
+        // Reorders the skins array. Node skin assignments and KHR_animation_pointer skin
+        // pointers are remapped. EditIds stay with their skins.
+        public void ReorderSkins(IList<int> orderedSkinIndices)
+        {
+            ValidatePermutation(orderedSkinIndices, Model.Skins.Count, "Skin");
+            int[] oldToNew = BuildIndexMap(orderedSkinIndices);
+            var order = new List<GltfSkin>(Model.Skins.Count);
+            foreach (int old in orderedSkinIndices) order.Add(Model.Skins[old]);
+            Model.Skins.Clear();
+            Model.Skins.AddRange(order);
+
+            foreach (GltfDocumentNode node in _nodes)
+                if (node.Node.SkinIndex.HasValue)
+                    node.Node.SkinIndex = MapIndex(oldToNew, node.Node.SkinIndex.Value, "Skin");
+
+            RemapAnimationPointerPrefix("/skins/", oldToNew, "skin");
+
+            _identityChanged = true;
             SyncFromDocument();
         }
 
@@ -181,42 +228,21 @@ namespace MonoGame.Motils.Gltf.Core
             return matrices;
         }
 
-        private static bool IsFinite(Matrix m) =>
-            float.IsFinite(m.M11) && float.IsFinite(m.M12) && float.IsFinite(m.M13) && float.IsFinite(m.M14) &&
-            float.IsFinite(m.M21) && float.IsFinite(m.M22) && float.IsFinite(m.M23) && float.IsFinite(m.M24) &&
-            float.IsFinite(m.M31) && float.IsFinite(m.M32) && float.IsFinite(m.M33) && float.IsFinite(m.M34) &&
-            float.IsFinite(m.M41) && float.IsFinite(m.M42) && float.IsFinite(m.M43) && float.IsFinite(m.M44);
+        private static bool IsFinite(Matrix m)
+        {
+            for (int row = 0; row < 4; row++)
+                for (int col = 0; col < 4; col++)
+                    if (!float.IsFinite(m[row, col])) return false;
+            return true;
+        }
 
         private void RecomputeJointFlags()
         {
-            foreach (GltfDocumentNode node in _nodes) node.Node.IsJoint = false;
+            var joints = new HashSet<int>();
             foreach (GltfSkin skin in Model.Skins)
-            {
-                if (skin?.JointIndices == null) continue;
-                foreach (int joint in skin.JointIndices)
-                {
-                    foreach (GltfDocumentNode node in _nodes)
-                    {
-                        if (node.Node.Index == joint)
-                        {
-                            node.Node.IsJoint = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        private static bool TryGetSkinPointerIndex(string pointer, out int skinIndex)
-        {
-            skinIndex = -1;
-            const string prefix = "/skins/";
-            if (pointer == null || !pointer.StartsWith(prefix, StringComparison.Ordinal)) return false;
-
-            int start = prefix.Length;
-            int end = pointer.IndexOf('/', start);
-            string number = end < 0 ? pointer.Substring(start) : pointer.Substring(start, end - start);
-            return int.TryParse(number, out skinIndex) && skinIndex >= 0;
+                if (skin?.JointIndices != null)
+                    foreach (int joint in skin.JointIndices) joints.Add(joint);
+            foreach (GltfDocumentNode node in _nodes) node.Node.IsJoint = joints.Contains(node.Node.Index);
         }
     }
 }

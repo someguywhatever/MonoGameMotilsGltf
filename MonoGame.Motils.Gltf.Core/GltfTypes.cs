@@ -283,6 +283,9 @@ namespace MonoGame.Motils.Gltf.Core
 
     public sealed class GltfSkin
     {
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
+
         public string Name { get; set; }
         public List<int> JointIndices { get; set; } = new List<int>();
         public List<Matrix> InverseBindMatrices { get; set; } = new List<Matrix>();
@@ -305,6 +308,9 @@ namespace MonoGame.Motils.Gltf.Core
 
     public class GltfLight
     {
+        // Persistent editor identity. It survives save and reload and is not a glTF array index.
+        public int EditId { get; internal set; }
+
         public string Name { get; set; }
         public GltfLightType Type { get; set; } = GltfLightType.Point;
         public Vector3 Color { get; set; } = Vector3.One;

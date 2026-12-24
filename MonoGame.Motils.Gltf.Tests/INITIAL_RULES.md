@@ -63,11 +63,16 @@ Validation and save safety:
 - `SaveGlb(path)` validates, builds the full GLB, writes a temporary file next to the
   destination and replaces the destination with it. A failed save leaves the old file
   untouched and leaves no temp file.
+- `SaveGltf(path)` does the same for a `.gltf` document: it writes the JSON file and the
+  sidecar buffer file. Buffer 0 keeps its source form: a relative URI writes the buffer
+  file relative to the `.gltf` folder, and a data URI stays embedded. An unedited save
+  returns the original `.gltf` bytes exactly. `ToGlbBytes()` and `Save(stream)` convert
+  a `.gltf` document to GLB with buffer 0 embedded.
 
 Persistent identity:
 
-- `EditId` on nodes, meshes, primitives, materials, textures, images and animations
-  survives save and reload. It is stored in root extras under
+- `EditId` on nodes, meshes, primitives, materials, textures, images, animations, skins
+  and lights survives save and reload. It is stored in root extras under
   `MonoGame.Motils.Gltf` -> `editIds` with the next free number.
 - EditIds are document-scoped and are not glTF array indices. Duplicates get new
   identities, reorder keeps them, removal drops them and they are never reused.
@@ -186,8 +191,7 @@ Known limits of the geometry foundation:
   the new/merged primitive.
 - Split and merge do not edit node instances, morph weights or skin data; they change
   the shared mesh.
-- Compaction supports one GLB buffer without sparse accessors, Draco or meshopt.
-- Document light editing and `.gltf` save are still pending.
+- Compaction supports one buffer without sparse accessors, Draco or meshopt.
 
 ## Runtime refinement result (Phase 3 of the workshop plan)
 
@@ -260,8 +264,8 @@ Known limits of the runtime refinement:
   release during live updates and reloads is covered by the GPU proof run.
 - Inspection still uses line layers and text reports; there is no text font pass.
 
-Confirmed: `GltfModel` has `AddLight` (Core model helper); `GltfDocument` has no light
-editing or save path yet. Light document editing and `.gltf` save are not supported.
+Confirmed: `GltfDocument` light editing and save are covered under "Document completeness:
+lights" below. `.gltf` save is supported through `SaveGltf`; see ".gltf save result".
 `Core` geometry helpers still replace vertex arrays on edit so the Runtime vertex
 conversion cache returns fresh arrays; in-place mutation of a shared vertex array can
 return a stale converted array until the array is replaced.
@@ -281,18 +285,21 @@ return a stale converted array until the array is replaced.
   `RemoveSkin(skinIndex)` rejects a skin used by a node or an animation pointer and
   moves later skin links down one.
 - Joint flags (`GltfNode.IsJoint`) are recomputed from the skin lists after every skin
-  change. Node reorder and non-joint node removal keep skin joint and skeleton
-  indices current.
+  change, and every skin edit syncs the document view. Node reorder and non-joint
+  node removal keep skin joint and skeleton indices current.
+- `RuntimeModel.CheckDocumentSync` reports a reload when joints, inverse bind matrix
+  values or the skeleton root change.
 - `GltfSkin.SourceSkinIndex` records the source JSON position, or -1 for an added
   skin. Save rebuilds the `skins` array when skins are added, removed or edited.
   Untouched skins keep their source JSON and inverse bind accessor. Edited or added
   skins write their joints, skeleton, name and, when joints or matrices changed, one
   new MAT4 inverse bind accessor in the BIN chunk. Node index remapping of untouched
   skin JSON is also done by the skin save.
-- Skins do not have persistent `EditId` entries yet. The supported editing path for
-  bind matrices is `SetSkinInverseBindMatrices`; a direct change to the
-  `InverseBindMatrices` list is not marked dirty. Duplicate and reorder helpers for
-  skins are not added.
+- Skins have persistent `EditId` entries like other document lists. The supported
+  editing path for bind matrices is `SetSkinInverseBindMatrices`; a direct change to
+  the `InverseBindMatrices` list is not marked dirty. `DuplicateSkin` copies a skin
+  without assigning it to a node. `ReorderSkins` remaps node skin assignments and
+  `KHR_animation_pointer` skin pointers.
 
 Checked by 1 new CPU test on `RigSkinTest.glb`: adding a joint to the existing skin,
 replacing bind matrices, changing the skeleton root, creating a second skin with a
@@ -300,6 +307,61 @@ new joint node, assigning it to a new node that shares the mesh, duplicate joint
 used-skin rejection, unused skin removal, and save/reload validation of every value,
 joint flag, node skin link, runtime mesh view, clips, and byte-stable resave.
 Tests: 138 passed, 0 failed, 0 known gaps.
+
+A later focused test, `Document_SkinSave_UntouchedBindAccessors`, checks that an
+untouched skin keeps its bind accessor, writes no new accessor or bufferView, leaves
+the BIN chunk unchanged and resaves byte-identical after a node reorder, after a
+non-joint node removal that shifts joint and skeleton indices, and after a source skin
+removal where the remaining source skin moves down one slot. `Document_SkinAndLightIdentity_SurvivesSaveReloadAndRemoval`
+checks that skin and light `EditId` values survive save and reload, that added objects
+get new `EditId` values and that removed identities are absent and never reused. An
+untouched document with an older identity map without skins or lights keeps its bytes.
+`Document_SkinAndLightDuplicateReorder_SavesReloads` checks `DuplicateSkin`,
+`ReorderSkins`, `DuplicateLight` and light `ReorderNodes`, including node remap,
+duplicate checks, validation errors, identity and save/reload with byte-stable resave.
+Tests: 142 passed, 0 failed, 0 known gaps.
+
+## Document completeness: lights
+
+- `GltfDocument.AddLight(name, type, nodeId, color, intensity, range, innerConeAngle,
+  outerConeAngle)` creates a `KHR_lights_punctual` light on a document node and returns
+  its index in `Model.Lights`. Invalid node ids, a node that already carries a light,
+  non-finite values, negative intensity or range, a directional light with a non-zero
+  range and spot cones outside `0 <= inner <= outer <= PI/2` are rejected. A null or
+  empty name gets `Light_{index}`.
+- `SetLightNode(lightIndex, nodeId)` moves a light to a node that has no light.
+  `RemoveLight(lightIndex)` drops the light, moves later lights down one index and
+  rejects an animation pointer that names the removed or a later light. Adding and
+  removing a light recompute `Model.LightExposure`.
+- Light values (`Name`, `Type`, `Color`, `Intensity`, `Range`, `InnerConeAngle`,
+  `OuterConeAngle`) are edited directly on the `GltfLight`, like materials. Save
+  compares them with the source JSON and rewrites only changed lights.
+- Save writes the light table under root `extensions.KHR_lights_punctual.lights` and the
+  node link under the node's `extensions.KHR_lights_punctual.light`. Untouched lights
+  keep their source JSON and table slot; source table entries that no node used stay in
+  place, and two nodes that share one source light share its slot until one is edited.
+  Edited or added lights write a new table entry; removed lights drop their entry and
+  later node links shift with the table. `KHR_lights_punctual` is added to
+  `extensionsUsed` when the save writes a light link or table entry.
+- Node reorder and non-light node removal keep `GltfLight.NodeIndex` current. Removing a
+  node that carries a light is rejected (`RemoveNode`); remove its light first.
+- `GltfDocument.Validate` reports a light with a bad node index, two lights on one node,
+  non-finite values, a negative intensity or range and an invalid spot cone. A spot
+  cone outside the domain and a broken node link block a save.
+- `RuntimeModel.CheckDocumentSync` reports a reload when the light list, a light value
+  or a light's node link changes.
+- Lights have persistent `EditId` entries like other document lists. `DuplicateLight`
+  copies a light onto a free target node. Light list order follows node order after
+  reload, so there is no `ReorderLights`; `ReorderNodes` remaps light node links and
+  the light identity map is stored in node order, so each light keeps its `EditId`.
+
+Checked by 1 new CPU test on `ShowcaseDemo03.glb`: direct edits of loaded lights,
+changing a point light to spot, creating a new spot light on a new node, duplicate-node
+and invalid-cone rejection, removing a middle light, node reorder keeping light links,
+broken node link validation blocking save, and save/reload validation of every light
+value, node link, removed light, and byte-stable resave. The Runtime sync contract test
+covers light value and light node link changes.
+Tests: 139 passed, 0 failed, 0 known gaps.
 
 ## Document completeness: image removal
 
@@ -317,6 +379,27 @@ Checked by 1 new CPU test: used and unknown image rejection, index and texture s
 shifts, save/reload with edited and added images, untouched bytes, byte-stable
 resave, and compact save dropping old image bytes.
 Tests: 137 passed, 0 failed, 0 known gaps.
+
+## .gltf save result
+
+- `GltfDocument.SaveGltf(path, compact)` saves a `.gltf` document losslessly. The JSON
+  keeps the source buffer URI: a relative file URI writes the buffer file relative to
+  the `.gltf` folder, and a data URI stays embedded. A document with no buffer and
+  binary data gets a sidecar `<name>.bin` file.
+- An unedited document writes its original `.gltf` bytes exactly and leaves the
+  sidecar buffer file untouched when it stays in the same folder. Edited saves keep
+  the original buffer bytes and append rebuilt data, like the GLB path. Compact works
+  the same way and refuses multi-buffer files.
+- Buffer URIs that are absolute or use a scheme other than `data:` are rejected with
+  `NotSupportedException`. Other buffers stay in the JSON untouched.
+- `ToGlbBytes()`, `SaveGlb(path)` and `Save(stream)` on a `.gltf` document convert it
+  to GLB with buffer 0 embedded.
+- Checked by 1 new CPU test `DocumentSave_Gltf_LosslessAndEdited_Reload`: a `.gltf`
+  file with a relative sidecar buffer made from `ShowcaseDemo03.glb`; an unedited save
+  keeps both files byte-identical, an edited geometry and material save appends to the
+  buffer, keeps the URI and byte length, reloads every value and identity, and resaves
+  byte-stable.
+Tests: 143 passed, 0 failed, 0 known gaps.
 
 ## Phase 7 result
 

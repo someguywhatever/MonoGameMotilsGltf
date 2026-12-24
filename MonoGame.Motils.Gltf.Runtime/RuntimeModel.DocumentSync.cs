@@ -43,6 +43,7 @@ namespace MonoGame.Motils.Gltf.Runtime
     //   - a primitive's material assignment changed
     //   - material, texture, image, skin or light list changed
     //   - skin definition changed (joints, inverse bind matrices or skeleton root)
+    //   - light definition changed (values or the node that carries it)
     //
     // To reload: dispose the old model or actor, then load the model again and bind it.
     public sealed partial class RuntimeModel
@@ -53,7 +54,7 @@ namespace MonoGame.Motils.Gltf.Runtime
         {
             public GltfSkin Skin;
             public int[] Joints;
-            public int InverseBindCount;
+            public System.Numerics.Matrix4x4[] InverseBindMatrices;
             public int? SkeletonRoot;
 
             public static SkinSnapshot Capture(GltfSkin skin)
@@ -62,7 +63,9 @@ namespace MonoGame.Motils.Gltf.Runtime
                 {
                     Skin = skin,
                     Joints = skin?.JointIndices != null ? skin.JointIndices.ToArray() : Array.Empty<int>(),
-                    InverseBindCount = skin?.InverseBindMatrices?.Count ?? 0,
+                    InverseBindMatrices = skin?.InverseBindMatrices != null
+                        ? skin.InverseBindMatrices.ToArray()
+                        : Array.Empty<System.Numerics.Matrix4x4>(),
                     SkeletonRoot = skin?.SkeletonRootIndex
                 };
             }
@@ -72,9 +75,52 @@ namespace MonoGame.Motils.Gltf.Runtime
                 if (!ReferenceEquals(Skin, current)) return false;
                 if (current == null) return true;
                 int[] joints = current.JointIndices != null ? current.JointIndices.ToArray() : Array.Empty<int>();
-                return (current.InverseBindMatrices?.Count ?? 0) == InverseBindCount &&
-                       current.SkeletonRootIndex == SkeletonRoot &&
-                       joints.SequenceEqual(Joints);
+                System.Numerics.Matrix4x4[] matrices = current.InverseBindMatrices != null
+                    ? current.InverseBindMatrices.ToArray()
+                    : Array.Empty<System.Numerics.Matrix4x4>();
+                return current.SkeletonRootIndex == SkeletonRoot &&
+                       joints.SequenceEqual(Joints) &&
+                       matrices.SequenceEqual(InverseBindMatrices);
+            }
+        }
+
+        private sealed class LightSnapshot
+        {
+            public GltfLight Light;
+            public string Name;
+            public GltfLightType Type;
+            public System.Numerics.Vector3 Color;
+            public float Intensity;
+            public float Range;
+            public float InnerConeAngle;
+            public float OuterConeAngle;
+            public int NodeIndex;
+
+            public static LightSnapshot Capture(GltfLight light)
+            {
+                if (light == null) return new LightSnapshot();
+                return new LightSnapshot
+                {
+                    Light = light,
+                    Name = light.Name,
+                    Type = light.Type,
+                    Color = light.Color,
+                    Intensity = light.Intensity,
+                    Range = light.Range,
+                    InnerConeAngle = light.InnerConeAngle,
+                    OuterConeAngle = light.OuterConeAngle,
+                    NodeIndex = light.NodeIndex
+                };
+            }
+
+            public bool Matches(GltfLight current)
+            {
+                if (!ReferenceEquals(Light, current)) return false;
+                if (current == null) return true;
+                return current.Name == Name && current.Type == Type && current.Color == Color &&
+                       current.Intensity == Intensity && current.Range == Range &&
+                       current.InnerConeAngle == InnerConeAngle && current.OuterConeAngle == OuterConeAngle &&
+                       current.NodeIndex == NodeIndex;
             }
         }
 
@@ -92,7 +138,7 @@ namespace MonoGame.Motils.Gltf.Runtime
             public List<GltfMaterial> Materials;
             public List<GltfTexture> Textures;
             public List<GltfImage> Images;
-            public List<GltfLight> Lights;
+            public List<LightSnapshot> Lights;
             public List<SkinSnapshot> Skins;
 
             public static DocumentBinding Capture(GltfDocument document)
@@ -111,7 +157,7 @@ namespace MonoGame.Motils.Gltf.Runtime
                     Materials = new List<GltfMaterial>(document.Model.Materials),
                     Textures = new List<GltfTexture>(document.Model.Textures),
                     Images = new List<GltfImage>(document.Model.Images),
-                    Lights = new List<GltfLight>(document.Model.Lights),
+                    Lights = new List<LightSnapshot>(),
                     Skins = new List<SkinSnapshot>()
                 };
 
@@ -129,6 +175,8 @@ namespace MonoGame.Motils.Gltf.Runtime
                 }
                 foreach (GltfSkin skin in document.Model.Skins)
                     binding.Skins.Add(SkinSnapshot.Capture(skin));
+                foreach (GltfLight light in document.Model.Lights)
+                    binding.Lights.Add(LightSnapshot.Capture(light));
 
                 return binding;
             }
@@ -251,8 +299,21 @@ namespace MonoGame.Motils.Gltf.Runtime
                 reasons.Add("The texture list changed (added, removed or reordered). Reload the model.");
             if (!SameReferences(document.Model.Images, bound.Images))
                 reasons.Add("The image list changed (added, removed or reordered). Reload the model.");
-            if (!SameReferences(document.Model.Lights, bound.Lights))
+            if (document.Model.Lights.Count != bound.Lights.Count)
+            {
                 reasons.Add("The light list changed. Reload the model.");
+            }
+            else
+            {
+                for (int i = 0; i < bound.Lights.Count; i++)
+                {
+                    if (!bound.Lights[i].Matches(document.Model.Lights[i]))
+                    {
+                        reasons.Add("A light definition changed. Reload the model.");
+                        break;
+                    }
+                }
+            }
 
             if (document.Model.Skins.Count != bound.Skins.Count)
             {

@@ -334,9 +334,9 @@ namespace MonoGame.Motils.Gltf.Core
         // ---- reordering ----------------------------------------------------------------------
 
         // Reorders the whole nodes array. Every reference that names a node by index is
-        // remapped: parent/child links, scene roots, skin joints and skeleton, animation
-        // channel targets and KHR_animation_pointer node pointers. EditIds stay attached
-        // to their objects.
+        // remapped: parent/child links, scene roots, skin joints and skeleton, light
+        // nodes, animation channel targets and KHR_animation_pointer node pointers.
+        // EditIds stay attached to their objects.
         public void ReorderNodes(IList<int> orderedNodeIds)
         {
             if (orderedNodeIds == null) throw new ArgumentNullException(nameof(orderedNodeIds));
@@ -384,6 +384,9 @@ namespace MonoGame.Motils.Gltf.Core
                 if (skin.SkeletonRootIndex.HasValue)
                     skin.SkeletonRootIndex = Map(skin.SkeletonRootIndex.Value);
             }
+
+            foreach (GltfLight light in Model.Lights)
+                if (light != null && light.NodeIndex >= 0) light.NodeIndex = Map(light.NodeIndex);
 
             foreach (GltfAnimation animation in Model.Animations)
             {
@@ -544,6 +547,33 @@ namespace MonoGame.Motils.Gltf.Core
             if (old < 0 || old >= oldToNew.Length)
                 throw new InvalidOperationException($"Material index {old} is outside 0..{oldToNew.Length - 1}.");
             return oldToNew[old];
+        }
+
+        private static int MapIndex(int[] oldToNew, int old, string label)
+        {
+            if (old < 0 || old >= oldToNew.Length)
+                throw new InvalidOperationException($"{label} index {old} is outside 0..{oldToNew.Length - 1}.");
+            return oldToNew[old];
+        }
+
+        private void RemapAnimationPointerPrefix(string prefix, int[] oldToNew, string label)
+        {
+            foreach (GltfAnimation animation in Model.Animations)
+            {
+                bool changed = false;
+                foreach (GltfAnimationChannel channel in animation.Channels)
+                {
+                    if (channel?.Pointer == null) continue;
+                    if (!TryParsePointerIndex(channel.Pointer, prefix, out int oldIndex)) continue;
+                    if (oldIndex >= oldToNew.Length)
+                        throw new InvalidOperationException(
+                            $"Animation pointer '{channel.Pointer}' names {label} {oldIndex}, which does not exist.");
+                    int mapped = oldToNew[oldIndex];
+                    channel.Pointer = ReplacePointerIndex(channel.Pointer, prefix, mapped);
+                    if (mapped != oldIndex) changed = true;
+                }
+                if (changed) animation.MarkEdited();
+            }
         }
 
         private static bool TryParsePointerIndex(string pointer, string prefix, out int index)

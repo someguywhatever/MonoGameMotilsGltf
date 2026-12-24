@@ -48,7 +48,7 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Save_NodeTranslation_RoundTrips", NodeTranslationRoundTrip);
             Harness.Run("Save_MaterialBaseColor_RoundTrips", MaterialBaseColorRoundTrip);
 
-            DocumentTests.RunAll(_root, _models);
+            DocumentTests.RunAll(_root, _models, _tempDir);
             RuntimeUpdateTests.RunAll();
             ResourcePoolTests.RunAll();
             CameraPickingTests.RunAll();
