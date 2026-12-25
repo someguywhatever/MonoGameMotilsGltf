@@ -10,6 +10,10 @@ In this case however you have access programmatically to the GLB itself and acto
 You can bypass the Runtime and retrieve the loaded model data from the core itself if desired.
 
 
+Current remarkable note for 1.2.0. 
+this update to 1.2.0  has made substantial accommodations expected for applications that need editing functions from this library.
+
+
 ## Packages
 
 | Package | What it does |
