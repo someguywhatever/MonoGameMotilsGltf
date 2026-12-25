@@ -30,15 +30,15 @@ shader techniques, parameters and backend limits.
 
 Both packages are published on nuget.org:
 
-- [`Motils.MonoGame.Gltf.Core` 1.1.1](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Core)
-- [`Motils.MonoGame.Gltf.Runtime` 1.1.1](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime)
+- [`Motils.MonoGame.Gltf.Core` 1.2.0](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Core)
+- [`Motils.MonoGame.Gltf.Runtime` 1.2.0](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime)
 
 ```sh
 # Most apps need only the runtime. NuGet also installs Core, because Runtime depends on it.
-dotnet add package Motils.MonoGame.Gltf.Runtime --version 1.1.1
+dotnet add package Motils.MonoGame.Gltf.Runtime --version 1.2.0
 
 # Core only: loader and scene data, no MonoGame framework needed.
-dotnet add package Motils.MonoGame.Gltf.Core --version 1.1.1
+dotnet add package Motils.MonoGame.Gltf.Core --version 1.2.0
 ```
 
 The Runtime package does not bring a MonoGame framework package. Also add the MonoGame
@@ -86,7 +86,7 @@ to add a model.
 
 ## Minimal example
 
-Add [`Motils.MonoGame.Gltf.Runtime`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime) 1.1.1 and the MonoGame packages for your backend (see the
+Add [`Motils.MonoGame.Gltf.Runtime`](https://www.nuget.org/packages/Motils.MonoGame.Gltf.Runtime) 1.2.0 and the MonoGame packages for your backend (see the
 [Runtime README](MonoGame.Motils.Gltf.Runtime/README.md)), then add this `Game1.cs`. The
 package copies `ShowcaseDemo03.glb` next to your app, so you need no content pipeline and
 no model item. The basic defaults fit the model, handle window resize and load dropped

@@ -414,6 +414,39 @@ namespace MonoGame.Motils.Gltf.Runtime
             return added;
         }
 
+        // Adds node targets for a node and every node below it, in pre-order (the node
+        // first, then each child branch). Nodes already selected are skipped. Returns
+        // the number of added targets.
+        public int AddSubtree(GltfActor actor, RuntimeNode node)
+        {
+            if (actor == null) throw new ArgumentNullException(nameof(actor));
+            if (node == null) throw new ArgumentNullException(nameof(node));
+            int added = 0;
+            var stack = new Stack<RuntimeNode>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                RuntimeNode current = stack.Pop();
+                if (Add(GltfSelectionTarget.FromNode(actor, current))) added++;
+                for (int i = current.Children.Count - 1; i >= 0; i--) stack.Push(current.Children[i]);
+            }
+            return added;
+        }
+
+        // Adds node targets for the direct children of a node. Nodes already selected
+        // are skipped. Returns the number of added targets.
+        public int AddChildren(GltfActor actor, RuntimeNode node)
+        {
+            if (actor == null) throw new ArgumentNullException(nameof(actor));
+            if (node == null) throw new ArgumentNullException(nameof(node));
+            int added = 0;
+            for (int i = 0; i < node.Children.Count; i++)
+            {
+                if (Add(GltfSelectionTarget.FromNode(actor, node.Children[i]))) added++;
+            }
+            return added;
+        }
+
         // Removes a target. A locked target is kept. When the active target is removed,
         // the last remaining target becomes active, or the active target becomes null.
         public bool Remove(GltfSelectionTarget target)
@@ -634,6 +667,354 @@ namespace MonoGame.Motils.Gltf.Runtime
             if (Active != null && !Contains(Active))
                 Active = _targets.Count > 0 ? _targets[_targets.Count - 1] : null;
             return _targets.Count;
+        }
+
+        // Widens element targets by one connected step on each mesh copy. A selected
+        // vertex adds every vertex that shares a triangle edge with it. A selected edge
+        // adds every edge that shares a vertex with it. A selected triangle adds every
+        // triangle that shares an edge with it. Whole-mesh, node, actor and model
+        // targets do not change. Locked targets stay. Returns the number added.
+        public int Grow()
+        {
+            IReadOnlyList<GltfSelectionGroup> groups = GetGroups();
+            int added = 0;
+            foreach (GltfSelectionGroup group in groups)
+            {
+                if (group.WholeMesh) continue;
+                RuntimeMesh mesh = group.Mesh;
+                if (mesh.Vertices == null || mesh.Indices == null) continue;
+                int[] indices = mesh.Indices;
+                int vertexCount = mesh.Vertices.Length;
+
+                if (group.Vertices.Count > 0)
+                {
+                    var selected = new HashSet<int>(group.Vertices);
+                    var next = new SortedSet<int>();
+                    for (int t = 0; t + 2 < indices.Length; t += 3)
+                    {
+                        int a = indices[t];
+                        int b = indices[t + 1];
+                        int c = indices[t + 2];
+                        if (!ValidTriangle(a, b, c, vertexCount)) continue;
+                        AddVertexNeighbour(selected, next, a, b);
+                        AddVertexNeighbour(selected, next, b, c);
+                        AddVertexNeighbour(selected, next, c, a);
+                    }
+                    foreach (int vertex in next)
+                    {
+                        if (FindElementTarget(group, vertex, null, -1) != null) continue;
+                        if (Add(VertexTarget(group, vertex))) added++;
+                    }
+                }
+
+                if (group.Edges.Count > 0)
+                {
+                    var endpoints = new HashSet<int>();
+                    foreach (GltfSelectionEdge edge in group.Edges)
+                    {
+                        endpoints.Add(edge.VertexA);
+                        endpoints.Add(edge.VertexB);
+                    }
+
+                    var next = new HashSet<GltfSelectionEdge>();
+                    for (int t = 0; t + 2 < indices.Length; t += 3)
+                    {
+                        int a = indices[t];
+                        int b = indices[t + 1];
+                        int c = indices[t + 2];
+                        if (!ValidTriangle(a, b, c, vertexCount)) continue;
+                        AddEdgeNeighbour(endpoints, next, a, b);
+                        AddEdgeNeighbour(endpoints, next, b, c);
+                        AddEdgeNeighbour(endpoints, next, c, a);
+                    }
+                    foreach (GltfSelectionEdge edge in SortEdges(next))
+                    {
+                        if (FindElementTarget(group, -1, edge, -1) != null) continue;
+                        if (Add(EdgeTarget(group, edge))) added++;
+                    }
+                }
+
+                if (group.Triangles.Count > 0)
+                {
+                    var selected = new HashSet<int>(group.Triangles);
+                    var edges = new HashSet<GltfSelectionEdge>();
+                    foreach (int triangle in group.Triangles)
+                    {
+                        int at = triangle * 3;
+                        if (at + 2 >= indices.Length) continue;
+                        int a = indices[at];
+                        int b = indices[at + 1];
+                        int c = indices[at + 2];
+                        if (!ValidTriangle(a, b, c, vertexCount)) continue;
+                        edges.Add(new GltfSelectionEdge(a, b));
+                        edges.Add(new GltfSelectionEdge(b, c));
+                        edges.Add(new GltfSelectionEdge(c, a));
+                    }
+
+                    var next = new SortedSet<int>();
+                    for (int t = 0; t + 2 < indices.Length; t += 3)
+                    {
+                        if (selected.Contains(t / 3)) continue;
+                        int a = indices[t];
+                        int b = indices[t + 1];
+                        int c = indices[t + 2];
+                        if (!ValidTriangle(a, b, c, vertexCount)) continue;
+                        if (edges.Contains(new GltfSelectionEdge(a, b)) ||
+                            edges.Contains(new GltfSelectionEdge(b, c)) ||
+                            edges.Contains(new GltfSelectionEdge(c, a)))
+                            next.Add(t / 3);
+                    }
+                    foreach (int triangle in next)
+                    {
+                        if (FindElementTarget(group, -1, null, triangle) != null) continue;
+                        if (Add(TriangleTarget(group, triangle))) added++;
+                    }
+                }
+            }
+            return added;
+        }
+
+        // Narrows element targets by one boundary step on each mesh copy. A selected
+        // vertex is removed when one of its connected vertices is not selected. A
+        // selected edge is removed when one of its endpoints has another edge that is
+        // not selected. A selected triangle is removed when one of its edges has no
+        // other selected triangle. Elements with no neighbours stay. Whole-mesh, node,
+        // actor and model targets do not change. Locked targets are kept. Returns the
+        // number removed.
+        public int Shrink()
+        {
+            IReadOnlyList<GltfSelectionGroup> groups = GetGroups();
+            int removed = 0;
+            foreach (GltfSelectionGroup group in groups)
+            {
+                if (group.WholeMesh) continue;
+                RuntimeMesh mesh = group.Mesh;
+                if (mesh.Vertices == null || mesh.Indices == null) continue;
+                int[] indices = mesh.Indices;
+                int vertexCount = mesh.Vertices.Length;
+
+                if (group.Vertices.Count > 0)
+                {
+                    var selected = new HashSet<int>(group.Vertices);
+                    var neighbours = new Dictionary<int, HashSet<int>>();
+                    for (int t = 0; t + 2 < indices.Length; t += 3)
+                    {
+                        int a = indices[t];
+                        int b = indices[t + 1];
+                        int c = indices[t + 2];
+                        if (!ValidTriangle(a, b, c, vertexCount)) continue;
+                        AddNeighbour(neighbours, a, b);
+                        AddNeighbour(neighbours, a, c);
+                        AddNeighbour(neighbours, b, c);
+                    }
+                    foreach (int vertex in group.Vertices)
+                    {
+                        if (!HasOutsideNeighbour(selected, neighbours, vertex)) continue;
+                        GltfSelectionTarget found = FindElementTarget(group, vertex, null, -1);
+                        if (found != null && Remove(found)) removed++;
+                    }
+                }
+
+                if (group.Edges.Count > 0)
+                {
+                    var selected = new HashSet<GltfSelectionEdge>(group.Edges);
+                    var incident = new Dictionary<int, HashSet<GltfSelectionEdge>>();
+                    for (int t = 0; t + 2 < indices.Length; t += 3)
+                    {
+                        int a = indices[t];
+                        int b = indices[t + 1];
+                        int c = indices[t + 2];
+                        if (!ValidTriangle(a, b, c, vertexCount)) continue;
+                        AddIncident(incident, a, new GltfSelectionEdge(a, b));
+                        AddIncident(incident, b, new GltfSelectionEdge(a, b));
+                        AddIncident(incident, b, new GltfSelectionEdge(b, c));
+                        AddIncident(incident, c, new GltfSelectionEdge(b, c));
+                        AddIncident(incident, c, new GltfSelectionEdge(c, a));
+                        AddIncident(incident, a, new GltfSelectionEdge(c, a));
+                    }
+                    foreach (GltfSelectionEdge edge in group.Edges)
+                    {
+                        if (!HasOutsideEdge(selected, incident, edge.VertexA) &&
+                            !HasOutsideEdge(selected, incident, edge.VertexB))
+                            continue;
+                        GltfSelectionTarget found = FindElementTarget(group, -1, edge, -1);
+                        if (found != null && Remove(found)) removed++;
+                    }
+                }
+
+                if (group.Triangles.Count > 0)
+                {
+                    var edgeCounts = new Dictionary<GltfSelectionEdge, int>();
+                    foreach (int triangle in group.Triangles)
+                    {
+                        int at = triangle * 3;
+                        if (at + 2 >= indices.Length) continue;
+                        int a = indices[at];
+                        int b = indices[at + 1];
+                        int c = indices[at + 2];
+                        if (!ValidTriangle(a, b, c, vertexCount)) continue;
+                        CountEdge(edgeCounts, a, b);
+                        CountEdge(edgeCounts, b, c);
+                        CountEdge(edgeCounts, c, a);
+                    }
+                    foreach (int triangle in group.Triangles)
+                    {
+                        int at = triangle * 3;
+                        if (at + 2 >= indices.Length) continue;
+                        int a = indices[at];
+                        int b = indices[at + 1];
+                        int c = indices[at + 2];
+                        if (!ValidTriangle(a, b, c, vertexCount)) continue;
+                        if (EdgeCount(edgeCounts, a, b) >= 2 && EdgeCount(edgeCounts, b, c) >= 2 &&
+                            EdgeCount(edgeCounts, c, a) >= 2)
+                            continue;
+                        GltfSelectionTarget found = FindElementTarget(group, -1, null, triangle);
+                        if (found != null && Remove(found)) removed++;
+                    }
+                }
+            }
+            return removed;
+        }
+
+        private static bool ValidTriangle(int a, int b, int c, int vertexCount)
+        {
+            return a >= 0 && b >= 0 && c >= 0 && a < vertexCount && b < vertexCount && c < vertexCount;
+        }
+
+        private static void AddVertexNeighbour(HashSet<int> selected, SortedSet<int> next, int a, int b)
+        {
+            if (a == b) return;
+            if (selected.Contains(a) && !selected.Contains(b)) next.Add(b);
+            if (selected.Contains(b) && !selected.Contains(a)) next.Add(a);
+        }
+
+        private static void AddEdgeNeighbour(HashSet<int> endpoints, HashSet<GltfSelectionEdge> next, int a, int b)
+        {
+            if (a == b) return;
+            if (endpoints.Contains(a) || endpoints.Contains(b)) next.Add(new GltfSelectionEdge(a, b));
+        }
+
+        private static GltfSelectionEdge[] SortEdges(HashSet<GltfSelectionEdge> edges)
+        {
+            GltfSelectionEdge[] sorted = edges.ToArray();
+            Array.Sort(sorted, (left, right) => left.VertexA != right.VertexA
+                ? left.VertexA.CompareTo(right.VertexA)
+                : left.VertexB.CompareTo(right.VertexB));
+            return sorted;
+        }
+
+        private static void AddNeighbour(Dictionary<int, HashSet<int>> neighbours, int a, int b)
+        {
+            if (a == b) return;
+            AddNeighbourOneWay(neighbours, a, b);
+            AddNeighbourOneWay(neighbours, b, a);
+        }
+
+        private static void AddNeighbourOneWay(Dictionary<int, HashSet<int>> neighbours, int from, int to)
+        {
+            if (!neighbours.TryGetValue(from, out HashSet<int> set))
+            {
+                set = new HashSet<int>();
+                neighbours.Add(from, set);
+            }
+            set.Add(to);
+        }
+
+        private static bool HasOutsideNeighbour(HashSet<int> selected, Dictionary<int, HashSet<int>> neighbours,
+            int vertex)
+        {
+            if (!neighbours.TryGetValue(vertex, out HashSet<int> set)) return false;
+            foreach (int neighbour in set)
+                if (!selected.Contains(neighbour)) return true;
+            return false;
+        }
+
+        private static void AddIncident(Dictionary<int, HashSet<GltfSelectionEdge>> incident, int vertex,
+            GltfSelectionEdge edge)
+        {
+            if (!incident.TryGetValue(vertex, out HashSet<GltfSelectionEdge> set))
+            {
+                set = new HashSet<GltfSelectionEdge>();
+                incident.Add(vertex, set);
+            }
+            set.Add(edge);
+        }
+
+        private static bool HasOutsideEdge(HashSet<GltfSelectionEdge> selected,
+            Dictionary<int, HashSet<GltfSelectionEdge>> incident, int vertex)
+        {
+            if (!incident.TryGetValue(vertex, out HashSet<GltfSelectionEdge> set)) return false;
+            foreach (GltfSelectionEdge edge in set)
+                if (!selected.Contains(edge)) return true;
+            return false;
+        }
+
+        private static void CountEdge(Dictionary<GltfSelectionEdge, int> edgeCounts, int a, int b)
+        {
+            if (a == b) return;
+            var edge = new GltfSelectionEdge(a, b);
+            edgeCounts.TryGetValue(edge, out int count);
+            edgeCounts[edge] = count + 1;
+        }
+
+        private static int EdgeCount(Dictionary<GltfSelectionEdge, int> edgeCounts, int a, int b)
+        {
+            if (a == b) return 0;
+            edgeCounts.TryGetValue(new GltfSelectionEdge(a, b), out int count);
+            return count;
+        }
+
+        // Finds the selected target for one element of a mesh copy, so hit-based and
+        // factory-based targets with the same element match. vertex, edge and triangle
+        // are exclusive; -1 or null skips that kind.
+        private GltfSelectionTarget FindElementTarget(GltfSelectionGroup group, int vertex,
+            GltfSelectionEdge? edge, int triangle)
+        {
+            for (int i = 0; i < _targets.Count; i++)
+            {
+                GltfSelectionTarget target = _targets[i];
+                if (!ReferenceEquals(target.Mesh, group.Mesh) || target.InstanceIndex != group.InstanceIndex)
+                    continue;
+                if (vertex >= 0 && target.HasVertex && target.VertexIndex == vertex) return target;
+                if (edge.HasValue && target.HasEdge && target.EdgeVertexA == edge.Value.VertexA &&
+                    target.EdgeVertexB == edge.Value.VertexB)
+                    return target;
+                if (triangle >= 0 && target.HasTriangle && target.TriangleIndex == triangle) return target;
+            }
+            return null;
+        }
+
+        private static GltfSelectionTarget VertexTarget(GltfSelectionGroup group, int vertex)
+        {
+            GltfSelectionTarget target = GroupTarget(group);
+            target.VertexIndex = vertex;
+            return target;
+        }
+
+        private static GltfSelectionTarget EdgeTarget(GltfSelectionGroup group, GltfSelectionEdge edge)
+        {
+            GltfSelectionTarget target = GroupTarget(group);
+            target.EdgeVertexA = edge.VertexA;
+            target.EdgeVertexB = edge.VertexB;
+            return target;
+        }
+
+        private static GltfSelectionTarget TriangleTarget(GltfSelectionGroup group, int triangle)
+        {
+            GltfSelectionTarget target = GroupTarget(group);
+            target.TriangleIndex = triangle;
+            return target;
+        }
+
+        private static GltfSelectionTarget GroupTarget(GltfSelectionGroup group)
+        {
+            return new GltfSelectionTarget
+            {
+                Actor = group.Actor,
+                Model = group.Model,
+                Mesh = group.Mesh,
+                InstanceIndex = group.InstanceIndex
+            };
         }
 
         // Maps selected targets from an old actor to a new actor loaded from the same

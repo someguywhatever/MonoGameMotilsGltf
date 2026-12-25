@@ -34,7 +34,7 @@ local `MonoGame.Motils.Gltf.Runtime` project through a `ProjectReference`.
 2. In the `.csproj`, remove the `ProjectReference` to
    `../../MonoGame.Motils.Gltf.Runtime/...` and add the package references from the
    backend table in `MonoGame.Motils.Gltf.Runtime/README.md`, including
-   `<PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.1.1" />`.
+   `<PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.2.0" />`.
    Remove the `SampleModels/ShowcaseDemo03.glb` item too: the package copies that model
    next to the built app on its own.
 3. To use another backend, change `MonoGamePlatform` and the MonoGame packages for that

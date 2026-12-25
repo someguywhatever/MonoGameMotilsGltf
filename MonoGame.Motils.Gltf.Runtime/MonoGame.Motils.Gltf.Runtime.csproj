@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
 
 	  <PackageId>Motils.MonoGame.Gltf.Runtime</PackageId>
-	  <Version>1.1.1</Version>
+	  <Version>1.2.0</Version>
 	  <Authors>Will Motil</Authors>
 	  <Description>MonoGame model runtime for Motils.MonoGame.Gltf.Core: GLB loading into GPU resources, material setup, animation playback and model rendering.</Description>
 	  <PackageTags>gltf;glb;3d;model;animation;monogame</PackageTags>

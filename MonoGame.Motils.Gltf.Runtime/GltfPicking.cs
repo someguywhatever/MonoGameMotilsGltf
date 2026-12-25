@@ -344,6 +344,175 @@ namespace MonoGame.Motils.Gltf.Runtime
             return PickShape(actor, new CircleRegion(center, radius), view, projection, viewport, options);
         }
 
+        // Selects targets inside or touching a world-space box. This is spatial selection.
+        // GltfRegionMode.Mesh selects a mesh copy when its world bounds overlap the box.
+        // GltfRegionMode.Vertex selects each vertex whose world position is inside the
+        // box. Box faces count as inside. An empty box (min greater than max on an axis)
+        // selects nothing.
+        public static List<GltfSelectionTarget> PickBox(IReadOnlyList<GltfActor> actors, BoundingBox box,
+            GltfRegionOptions options = null)
+        {
+            if (actors == null) throw new ArgumentNullException(nameof(actors));
+            var results = new List<GltfSelectionTarget>();
+            if (!IsValidBox(box)) return results;
+            options ??= new GltfRegionOptions();
+            for (int i = 0; i < actors.Count; i++)
+            {
+                GltfActor actor = actors[i];
+                if (actor?.Model == null) continue;
+                if (options.ActorFilter != null && !options.ActorFilter(actor)) continue;
+                CollectBox(results, actor, actor.Model, actor.World, box, options);
+            }
+            return results;
+        }
+
+        // Selects targets inside or touching a world-space box against one actor.
+        public static List<GltfSelectionTarget> PickBox(GltfActor actor, BoundingBox box,
+            GltfRegionOptions options = null)
+        {
+            if (actor == null) throw new ArgumentNullException(nameof(actor));
+            var results = new List<GltfSelectionTarget>();
+            if (actor.Model == null || !IsValidBox(box)) return results;
+            options ??= new GltfRegionOptions();
+            CollectBox(results, actor, actor.Model, actor.World, box, options);
+            return results;
+        }
+
+        // Selects targets that pass a filter, for example by mesh name, material or
+        // technique. This is property selection: it reads no screen position and no
+        // world box. GltfRegionMode.Mesh returns one target per visible mesh copy.
+        // GltfRegionMode.Vertex returns one target per vertex. options.IncludeHidden,
+        // ActorFilter and TargetFilter also apply; a target must pass both filters.
+        public static List<GltfSelectionTarget> PickWhere(IReadOnlyList<GltfActor> actors,
+            Func<GltfSelectionTarget, bool> filter, GltfRegionOptions options = null)
+        {
+            if (actors == null) throw new ArgumentNullException(nameof(actors));
+            if (filter == null) throw new ArgumentNullException(nameof(filter));
+            var results = new List<GltfSelectionTarget>();
+            options ??= new GltfRegionOptions();
+            for (int i = 0; i < actors.Count; i++)
+            {
+                GltfActor actor = actors[i];
+                if (actor?.Model == null) continue;
+                if (options.ActorFilter != null && !options.ActorFilter(actor)) continue;
+                CollectWhere(results, actor, actor.Model, filter, options);
+            }
+            return results;
+        }
+
+        // Selects targets that pass a filter against one actor.
+        public static List<GltfSelectionTarget> PickWhere(GltfActor actor,
+            Func<GltfSelectionTarget, bool> filter, GltfRegionOptions options = null)
+        {
+            if (actor == null) throw new ArgumentNullException(nameof(actor));
+            if (filter == null) throw new ArgumentNullException(nameof(filter));
+            var results = new List<GltfSelectionTarget>();
+            if (actor.Model == null) return results;
+            options ??= new GltfRegionOptions();
+            CollectWhere(results, actor, actor.Model, filter, options);
+            return results;
+        }
+
+        private static bool IsValidBox(BoundingBox box)
+        {
+            return box.Min.X <= box.Max.X && box.Min.Y <= box.Max.Y && box.Min.Z <= box.Max.Z;
+        }
+
+        private static bool BoxContains(BoundingBox box, Vector3 point)
+        {
+            return point.X >= box.Min.X && point.X <= box.Max.X &&
+                   point.Y >= box.Min.Y && point.Y <= box.Max.Y &&
+                   point.Z >= box.Min.Z && point.Z <= box.Max.Z;
+        }
+
+        private static bool BoxesOverlap(BoundingBox box, Vector3 min, Vector3 max)
+        {
+            return !(max.X < box.Min.X || min.X > box.Max.X ||
+                     max.Y < box.Min.Y || min.Y > box.Max.Y ||
+                     max.Z < box.Min.Z || min.Z > box.Max.Z);
+        }
+
+        private static void CollectBox(List<GltfSelectionTarget> results, GltfActor actor, RuntimeModel model,
+            Matrix actorWorld, BoundingBox box, GltfRegionOptions options)
+        {
+            List<RuntimeMesh> meshes = model.Meshes;
+            for (int meshIndex = 0; meshIndex < meshes.Count; meshIndex++)
+            {
+                RuntimeMesh mesh = meshes[meshIndex];
+                if (mesh?.MeshNode == null || mesh.Vertices == null || mesh.Vertices.Length == 0) continue;
+                if (!options.IncludeHidden && !mesh.MeshNode.IsEffectivelyVisible) continue;
+
+                bool skinned = mesh.IsSkinned;
+                int copies = Math.Max(1, mesh.InstanceCount);
+                for (int copy = 0; copy < copies; copy++)
+                {
+                    Matrix copyWorld = GltfInspection.MeshCopyWorld(mesh, actorWorld, copy);
+                    if (options.Mode == GltfRegionMode.Vertex)
+                    {
+                        for (int v = 0; v < mesh.Vertices.Length; v++)
+                        {
+                            Vector3 world = GltfInspection.VertexWorld(mesh, mesh.Vertices[v], copyWorld,
+                                skinned);
+                            if (!BoxContains(box, world)) continue;
+                            GltfSelectionTarget target = GltfSelectionTarget.FromVertex(actor, mesh, v, copy);
+                            if (options.TargetFilter != null && !options.TargetFilter(target)) continue;
+                            results.Add(target);
+                        }
+                        continue;
+                    }
+
+                    Vector3 min = new Vector3(float.MaxValue);
+                    Vector3 max = new Vector3(float.MinValue);
+                    bool any = false;
+                    for (int v = 0; v < mesh.Vertices.Length; v++)
+                    {
+                        Vector3 world = GltfInspection.VertexWorld(mesh, mesh.Vertices[v], copyWorld, skinned);
+                        min = Vector3.Min(min, world);
+                        max = Vector3.Max(max, world);
+                        any = true;
+                    }
+                    if (!any || !BoxesOverlap(box, min, max)) continue;
+
+                    GltfSelectionTarget meshTarget = GltfSelectionTarget.FromMesh(actor, mesh, copy);
+                    if (options.TargetFilter != null && !options.TargetFilter(meshTarget)) continue;
+                    results.Add(meshTarget);
+                }
+            }
+        }
+
+        private static void CollectWhere(List<GltfSelectionTarget> results, GltfActor actor, RuntimeModel model,
+            Func<GltfSelectionTarget, bool> filter, GltfRegionOptions options)
+        {
+            List<RuntimeMesh> meshes = model.Meshes;
+            for (int meshIndex = 0; meshIndex < meshes.Count; meshIndex++)
+            {
+                RuntimeMesh mesh = meshes[meshIndex];
+                if (mesh?.MeshNode == null || mesh.Vertices == null || mesh.Vertices.Length == 0) continue;
+                if (!options.IncludeHidden && !mesh.MeshNode.IsEffectivelyVisible) continue;
+
+                int copies = Math.Max(1, mesh.InstanceCount);
+                for (int copy = 0; copy < copies; copy++)
+                {
+                    if (options.Mode == GltfRegionMode.Vertex)
+                    {
+                        for (int v = 0; v < mesh.Vertices.Length; v++)
+                        {
+                            GltfSelectionTarget target = GltfSelectionTarget.FromVertex(actor, mesh, v, copy);
+                            if (options.TargetFilter != null && !options.TargetFilter(target)) continue;
+                            if (!filter(target)) continue;
+                            results.Add(target);
+                        }
+                        continue;
+                    }
+
+                    GltfSelectionTarget meshTarget = GltfSelectionTarget.FromMesh(actor, mesh, copy);
+                    if (options.TargetFilter != null && !options.TargetFilter(meshTarget)) continue;
+                    if (!filter(meshTarget)) continue;
+                    results.Add(meshTarget);
+                }
+            }
+        }
+
         private static List<GltfSelectionTarget> PickShape(IReadOnlyList<GltfActor> actors, RegionShape shape,
             Matrix view, Matrix projection, Viewport viewport, GltfRegionOptions options)
         {

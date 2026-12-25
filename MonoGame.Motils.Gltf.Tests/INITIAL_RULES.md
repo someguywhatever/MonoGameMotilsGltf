@@ -582,6 +582,22 @@ Selection helper (`GltfSelection.cs`):
 - Core hierarchy queries: `GltfDocument.GetChildren`, `GetAncestors`,
   `GetDescendants`, `GetSubtree` and `GetSiblings`. Unknown ids throw
   `ArgumentException`.
+- Grow and shrink: `GltfSelection.Grow` widens element targets by one connected step
+  per mesh copy (a vertex adds the vertices that share a triangle edge, an edge adds
+  the edges that share an endpoint, a triangle adds the triangles that share an edge).
+  `GltfSelection.Shrink` removes one boundary step per mesh copy. Whole-mesh, node,
+  actor and model targets do not change. Shrink keeps locked targets. Both return the
+  number of added or removed targets.
+- Hierarchy targets: `GltfSelection.AddSubtree(actor, node)` adds a node target for the
+  node and every node below it in pre-order. `GltfSelection.AddChildren(actor, node)`
+  adds the direct children. Both return the number added and skip targets already
+  selected.
+- Spatial and property selection: `GltfPicker.PickBox` selects mesh copies whose world
+  bounds overlap a world box, or vertices inside the box in `GltfRegionMode.Vertex`.
+  `GltfPicker.PickWhere` selects targets that pass a filter on target properties (for
+  example mesh name, material or technique). Both use `GltfRegionOptions`
+  (`IncludeHidden`, `ActorFilter`, `TargetFilter`) and have list and single-actor
+  overloads.
 
 Pick helpers:
 
@@ -596,7 +612,7 @@ Pick helpers:
   list, actor, model and placed model. Bounds-only PickAll returns one box hit per
   mesh copy. `GltfTriangleTree` has an internal all-hit traversal for this.
 
-Checked by 16 new CPU tests: pick details on the skinned rig (names, material, bones,
+Checked by 19 new CPU tests: pick details on the skinned rig (names, material, bones,
 EditIds, barycentric sum, UV interpolation, bounds hit), selection state and active
 target rules, pick identity across actor/node/mesh/triangle/copy levels, PickAll
 ordering and hit filtering, hit cycling with wrap, reset and clear, vertex/edge/face targets, matching, highlights and
@@ -606,8 +622,10 @@ region marquee selection for meshes and vertices with filters, lasso selection f
   selection for meshes and vertices with radius, edge point, paint-add and filter
     checks, selection bounds for targets, copies, elements and unions, selection locks, remap across a reload and dropping
   unresolved targets, multi-target highlights and triangle outline, grouped element
-  queries, and document hierarchy queries.
-Tests: 169 passed, 0 failed, 0 known gaps.
+  queries, document hierarchy queries, vertex, edge and triangle grow and shrink with
+  locks and whole-mesh targets, hierarchy subtree and children targets, and box and
+  property selection.
+Tests: 172 passed, 0 failed, 0 known gaps.
 
 Limits of the first slice:
 
@@ -625,13 +643,27 @@ Limits of the first slice:
   mesh, vertex, edge, triangle, brush, lasso and region highlights plus overlay text
   with a runtime bitmap font, and saves snapshots `00_scene_clean.png` to
   `03_region_locks_text.png` and `selection.log`. It exits with code 1 when a check
-  fails. Vulkan and DX12 runs of this demo are not done yet.
+  fails. The same demo sources build for Vulkan (`MonoGame.Motils.Gltf.Demo.SelectionProof.Vulkan`)
+  and DX12 (`MonoGame.Motils.Gltf.Demo.SelectionProof.DX12`). On this machine the
+  scripted proof and `--interactive-check` pass on DesktopGL, Vulkan and DX12
+  (AMD Radeon Vega 8). The Vulkan log shows an empty adapter description.
 - `Remap` maps actor and model targets to a new actor; it does not keep app-side
   history or undo. Hand-built models without EditIds use a mesh index/name fallback.
 - `GltfPickCycle` only moves through the hits it is given. Cursor position, click
   history and skipping hits already selected stay in the app.
-- The selection proof demo is a scripted scene; it has no live mouse or keyboard
-  controls.
+- The selection proof demo runs the scripted scene by default. `--interactive` starts
+a live window with simple mouse controls: left click picks a mesh, Shift+left click
+toggles a mesh, right button drag brushes mesh vertices, the mouse wheel changes the
+brush radius, L locks or unlocks the active target, U unlocks all locked targets
+at once and C clears the selection. Overlay text shows the selected mesh name, node
+name, element counts, a (LOCKED) mark on locked mesh copies and a shared `locked N`
+line above the selection when targets are locked. The camera does not move in live mode.
+  `--interactive-check` runs the same live input handler with fake mouse and
+keyboard states and checks pick, toggle, lock, unlock all, wheel, brush and clear
+without real input.
+- `Grow` and `Shrink` move one connected step per mesh copy. There is no loop, no
+  n-ring count and no undo. `PickBox` and `PickWhere` read target properties only;
+  they do not read the screen or change a selection.
 
 ## Phase 7 result
 

@@ -13,13 +13,13 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Repo sample: uses the local projects. In your own app, remove this ProjectReference
-         and add <PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.1.1" /> instead
+         and add <PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.2.0" /> instead
          (see MonoGame.Motils.Gltf.Runtime/README.md). -->
     <ProjectReference Include="../../MonoGame.Motils.Gltf.Runtime/MonoGame.Motils.Gltf.Runtime.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- Repo sample: reuses the generated showcase model. In your own app, remove this item and add
-         <PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.1.1" /> instead; the
+         <PackageReference Include="Motils.MonoGame.Gltf.Runtime" Version="1.2.0" /> instead; the
          package copies SampleModels/ShowcaseDemo03.glb next to the built app. -->
     <None Include="../../MonoGame.Motils.Gltf.ModelLab/Models/ShowcaseDemo03.glb" Link="SampleModels/ShowcaseDemo03.glb" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

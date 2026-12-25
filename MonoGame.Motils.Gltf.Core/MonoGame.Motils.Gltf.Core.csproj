@@ -6,7 +6,7 @@
 		<Nullable>disable</Nullable>
 
 		<PackageId>Motils.MonoGame.Gltf.Core</PackageId>
-		<Version>1.1.1</Version>
+		<Version>1.2.0</Version>
 		<Authors>Will Motil</Authors>
 		<Description>Core glTF GLB file parsing and scene data library for Motils.MonoGame.Gltf.</Description>
 		<PackageTags>gltf;glb;3d;model;animation;monogame</PackageTags>

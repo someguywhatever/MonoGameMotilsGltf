@@ -20,7 +20,7 @@ default environment image is embedded too.
 The package depends on `Motils.MonoGame.Gltf.Core` only. It does not flow a MonoGame framework
 package to the consumer, because each backend uses its own `MonoGame.Framework.dll`
 (flowing `MonoGame.Framework.Native` would replace the OpenGL DLL). Add the MonoGame
-packages of your backend next to `Motils.MonoGame.Gltf.Runtime` 1.1.1:
+packages of your backend next to `Motils.MonoGame.Gltf.Runtime` 1.2.0:
 
 | Backend | Consumer package references and settings |
 | --- | --- |

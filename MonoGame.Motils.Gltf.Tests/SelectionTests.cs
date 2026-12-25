@@ -31,6 +31,9 @@ namespace MonoGame.Motils.Gltf.Tests
             Harness.Run("Select_BrushMarquee", BrushMarquee);
             Harness.Run("Select_GroupedElements", GroupedElements);
             Harness.Run("Select_Locks", Locks);
+            Harness.Run("Select_GrowAndShrink", GrowAndShrink);
+            Harness.Run("Select_HierarchyTargets", HierarchyTargets);
+            Harness.Run("Select_BoxAndWhere", BoxAndWhere);
             Harness.Run("Select_Bounds", SelectionBounds);
             Harness.Run("Select_RemapAcrossReload", () => RemapAcrossReload(root));
             Harness.Run("Select_MultiHighlight", MultiHighlight);
@@ -135,6 +138,41 @@ namespace MonoGame.Motils.Gltf.Tests
 
         private static Ray DownRay(float x, float y, float z = 3f) =>
             new Ray(new Vector3(x, y, z), new Vector3(0f, 0f, -1f));
+
+        private static (RuntimeModel Model, RuntimeMesh Mesh) MakeGrid()
+        {
+            var model = new RuntimeModel("select-grid");
+            var node = new RuntimeNode { Name = "grid" };
+            node.UpdateLocalTransform();
+            model.AddNode(node);
+
+            var mesh = new RuntimeMesh
+            {
+                Name = "grid",
+                MeshNode = node,
+                TechniqueName = "ColorBaseNormEmissive",
+                MaterialName = "grid-material",
+                MaterialIndex = 0
+            };
+            var vertices = new List<VertexPositionColorNormalTextureTangentWeights>();
+            for (int y = 0; y < 3; y++)
+                for (int x = 0; x < 3; x++)
+                    vertices.Add(Vertex(x, y, 0f));
+            var indices = new List<int>();
+            for (int y = 0; y < 2; y++)
+            {
+                for (int x = 0; x < 2; x++)
+                {
+                    int v = y * 3 + x;
+                    indices.AddRange(new[] { v, v + 1, v + 4, v, v + 4, v + 3 });
+                }
+            }
+            mesh.Vertices = vertices.ToArray();
+            mesh.Indices = indices.ToArray();
+            model.AddMesh(mesh);
+            model.UpdateWorldTransforms();
+            return (model, mesh);
+        }
 
         private static void StateAndActive()
         {
@@ -990,6 +1028,167 @@ namespace MonoGame.Motils.Gltf.Tests
                 "selection bounds skip an invalid target");
             AssertBoxClose(validBox, new Vector3(1f, -1f, 0f), new Vector3(3f, -1f, 0f),
                 "selection bounds use the valid actor only");
+        }
+
+        private static void GrowAndShrink()
+        {
+            (RuntimeModel model, RuntimeMesh mesh) = MakeGrid();
+            var actor = new GltfActor(model);
+
+            var selection = new GltfSelection();
+            GltfSelectionTarget corner = GltfSelectionTarget.FromVertex(actor, mesh, 0, 0);
+            selection.Select(corner);
+            Assert.Equal(3, selection.Grow(), "corner vertex grow adds its three triangle neighbours");
+            Assert.Equal(4, selection.Count, "four vertices selected after one grow");
+            Assert.True(selection.Contains(GltfSelectionTarget.FromVertex(actor, mesh, 1, 0)) &&
+                        selection.Contains(GltfSelectionTarget.FromVertex(actor, mesh, 3, 0)) &&
+                        selection.Contains(GltfSelectionTarget.FromVertex(actor, mesh, 4, 0)),
+                "neighbours 1, 3 and 4 are selected");
+            Assert.Equal(5, selection.Grow(), "second grow adds the remaining five vertices");
+            Assert.Equal(9, selection.Count, "all nine grid vertices are selected after two grows");
+            Assert.True(ReferenceEquals(corner, selection.Active), "active target stays");
+            Assert.Equal(0, selection.Shrink(), "shrink keeps a full vertex selection");
+            Assert.Equal(9, selection.Count, "all nine vertices stay after shrink");
+
+            var ring = new GltfSelection();
+            ring.Select(corner);
+            ring.Grow();
+            ring.Lock(GltfSelectionTarget.FromVertex(actor, mesh, 1, 0));
+            Assert.Equal(2, ring.Shrink(), "shrink drops the two unlocked ring vertices");
+            Assert.Equal(2, ring.Count, "locked vertex stays with the corner");
+            Assert.True(ring.Contains(GltfSelectionTarget.FromVertex(actor, mesh, 1, 0)),
+                "locked vertex is kept by shrink");
+            Assert.True(!ring.Contains(GltfSelectionTarget.FromVertex(actor, mesh, 3, 0)) &&
+                        !ring.Contains(GltfSelectionTarget.FromVertex(actor, mesh, 4, 0)),
+                "unlocked ring vertices are removed by shrink");
+
+            var edges = new GltfSelection();
+            GltfSelectionTarget firstEdge = GltfSelectionTarget.FromEdge(actor, mesh, 0, 1, 0);
+            edges.Select(firstEdge);
+            Assert.Equal(5, edges.Grow(), "edge grow adds every edge that shares an endpoint");
+            Assert.Equal(6, edges.Count, "six edges selected after one grow");
+            Assert.Equal(5, edges.Shrink(), "edge shrink removes the ring back to the first edge");
+            Assert.Equal(1, edges.Count, "only the first edge stays");
+            Assert.True(edges.Contains(firstEdge), "first edge is kept");
+
+            (RuntimeModel quadModel, RuntimeMesh quadMesh, RuntimeNode quadNode) = MakeQuad();
+            var quadActor = new GltfActor(quadModel);
+            GltfPickHit hit = GltfPicker.Pick(quadActor, DownRay(0.5f, 0.25f));
+            Assert.NotNull(hit, "quad triangle is hit");
+            Assert.Equal(0, hit.TriangleIndex, "hit is triangle 0");
+            GltfSelectionTarget triangle = GltfSelectionTarget.FromHit(hit, triangle: true);
+            var faces = new GltfSelection();
+            faces.Select(triangle);
+            Assert.Equal(1, faces.Grow(), "triangle grow adds the triangle across the shared diagonal");
+            Assert.Equal(2, faces.Count, "two triangles selected after one grow");
+            Assert.Equal(0, faces.Grow(), "both quad triangles are already selected");
+            faces.Lock(triangle);
+            Assert.Equal(1, faces.Shrink(), "shrink removes the unlocked boundary triangle");
+            Assert.Equal(1, faces.Count, "locked triangle stays");
+            Assert.True(faces.Contains(triangle), "locked triangle is kept");
+
+            var whole = new GltfSelection();
+            whole.Select(GltfSelectionTarget.FromMesh(quadActor, quadMesh, 0));
+            Assert.Equal(0, whole.Grow(), "whole mesh target does not grow");
+            Assert.Equal(0, whole.Shrink(), "whole mesh target does not shrink");
+            Assert.Equal(1, whole.Count, "whole mesh target stays selected");
+        }
+
+        private static void HierarchyTargets()
+        {
+            var model = new RuntimeModel("select-hierarchy");
+            var root = new RuntimeNode { Name = "root" };
+            var childA = new RuntimeNode { Name = "childA" };
+            var childB = new RuntimeNode { Name = "childB" };
+            var grand = new RuntimeNode { Name = "grand" };
+            model.AddNode(root);
+            model.AddNode(childA);
+            model.AddNode(childB);
+            model.AddNode(grand);
+            root.Children.Add(childA);
+            root.Children.Add(childB);
+            childA.Parent = root;
+            childB.Parent = root;
+            childA.Children.Add(grand);
+            grand.Parent = childA;
+            model.UpdateWorldTransforms();
+            var actor = new GltfActor(model);
+
+            var selection = new GltfSelection();
+            selection.Select(GltfSelectionTarget.FromNode(actor, root));
+            Assert.Equal(3, selection.AddSubtree(actor, root), "subtree skips the already selected root");
+            Assert.Equal(4, selection.Count, "subtree adds the root and every node below it");
+            Assert.True(selection.Contains(GltfSelectionTarget.FromNode(actor, grand)), "grandchild is in the subtree");
+            Assert.True(selection.Contains(GltfSelectionTarget.FromNode(actor, childB)), "second child is in the subtree");
+            Assert.True(selection.Targets.All(t => t.Node != null), "every target is a node target");
+            Assert.True(selection.Targets[1].Node == childA && selection.Targets[2].Node == grand &&
+                        selection.Targets[3].Node == childB, "subtree order is pre-order");
+
+            var children = new GltfSelection();
+            Assert.Equal(2, children.AddChildren(actor, root), "children adds the two direct children");
+            Assert.True(!children.Contains(GltfSelectionTarget.FromNode(actor, root)), "children excludes the parent");
+            Assert.True(!children.Contains(GltfSelectionTarget.FromNode(actor, grand)), "children excludes grandchildren");
+
+            var leaf = new GltfSelection();
+            Assert.Equal(1, leaf.AddSubtree(actor, grand), "a leaf subtree holds the leaf only");
+            Assert.Equal(0, leaf.AddChildren(actor, grand), "a leaf has no children");
+
+            bool threw = false;
+            try { leaf.AddSubtree(null, root); }
+            catch (ArgumentNullException) { threw = true; }
+            Assert.True(threw, "subtree rejects a null actor");
+        }
+
+        private static void BoxAndWhere()
+        {
+            (RuntimeModel model, RuntimeMesh mesh, RuntimeNode node) = MakeQuad();
+            var actor = new GltfActor(model).Position(2f, 0f, 0f);
+            var actors = new[] { actor };
+            var meshFilter = new Func<GltfSelectionTarget, bool>(target => target.Mesh?.MaterialName == "quad-material");
+
+            List<GltfSelectionTarget> meshes = GltfPicker.PickWhere(actors, meshFilter);
+            Assert.Equal(1, meshes.Count, "property pick returns the mesh copy");
+            Assert.True(ReferenceEquals(mesh, meshes[0].Mesh) && meshes[0].InstanceIndex == 0,
+                "property pick names the mesh copy");
+            Assert.Equal(0, GltfPicker.PickWhere(actors, t => t.Mesh?.Name == "missing").Count,
+                "property pick returns nothing when no target matches");
+            Assert.Equal(1, GltfPicker.PickWhere(actor, meshFilter).Count, "single actor property pick matches");
+
+            var vertexOptions = new GltfRegionOptions { Mode = GltfRegionMode.Vertex };
+            List<GltfSelectionTarget> vertices = GltfPicker.PickWhere(actors, meshFilter, vertexOptions);
+            Assert.Equal(4, vertices.Count, "vertex property mode returns every vertex target");
+            Assert.True(vertices.All(t => t.HasVertex), "vertex property mode only returns vertex targets");
+
+            var rejected = new GltfRegionOptions { TargetFilter = _ => false };
+            Assert.Equal(0, GltfPicker.PickWhere(actors, meshFilter, rejected).Count,
+                "target filter and property filter must both pass");
+
+            node.IsVisible = false;
+            Assert.Equal(0, GltfPicker.PickWhere(actors, meshFilter).Count, "hidden mesh is skipped by property pick");
+            Assert.Equal(1, GltfPicker.PickWhere(actors, meshFilter,
+                    new GltfRegionOptions { IncludeHidden = true }).Count, "include hidden returns the hidden mesh");
+            node.IsVisible = true;
+
+            var wholeBox = new BoundingBox(new Vector3(0f, -2f, -1f), new Vector3(4f, 2f, 1f));
+            List<GltfSelectionTarget> boxMeshes = GltfPicker.PickBox(actors, wholeBox);
+            Assert.Equal(1, boxMeshes.Count, "world box picks the overlapping mesh copy");
+            Assert.True(ReferenceEquals(mesh, boxMeshes[0].Mesh), "box pick names the mesh");
+            Assert.Equal(1, GltfPicker.PickBox(actor, wholeBox).Count, "single actor box pick matches");
+            var farBox = new BoundingBox(new Vector3(10f, 10f, 10f), new Vector3(11f, 11f, 11f));
+            Assert.Equal(0, GltfPicker.PickBox(actors, farBox).Count, "far box picks nothing");
+            var emptyBox = new BoundingBox(new Vector3(4f, 2f, 1f), new Vector3(0f, -2f, -1f));
+            Assert.Equal(0, GltfPicker.PickBox(actors, emptyBox).Count, "empty box picks nothing");
+
+            var cornerBox = new BoundingBox(new Vector3(0.9f, -1.1f, -0.1f), new Vector3(1.1f, -0.9f, 0.1f));
+            List<GltfSelectionTarget> boxVertices = GltfPicker.PickBox(actors, cornerBox,
+                new GltfRegionOptions { Mode = GltfRegionMode.Vertex });
+            Assert.Equal(1, boxVertices.Count, "world box selects the vertex inside it");
+            Assert.Equal(0, boxVertices[0].VertexIndex, "box picks the corner vertex at world (1, -1, 0)");
+
+            bool threw = false;
+            try { GltfPicker.PickWhere(actors, null); }
+            catch (ArgumentNullException) { threw = true; }
+            Assert.True(threw, "property pick rejects a null filter");
         }
 
         private static void RemapAcrossReload(string root)
