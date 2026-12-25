@@ -9,6 +9,9 @@ You can drop GLB's into the window to view them in monogame similar to other vie
 In this case however you have access programmatically to the GLB itself and actors of them.
 You can bypass the Runtime and retrieve the loaded model data from the core itself if desired.
 
+Current remarkable note for 1.2.0. 
+this update to 1.2.0  has made substantial accommodations expected for applications that need editing functions from this library.
+
 
 ## Packages
 
